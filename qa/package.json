@@ -1,0 +1,1 @@
+{"name":"starmic-qa","private":true,"type":"module","scripts":{"test":"node browser.mjs"},"dependencies":{"jsqr":"1.4.0","playwright":"1.62.1"}}

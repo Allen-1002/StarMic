@@ -1,0 +1,10 @@
+<resources>
+    <style name="StarMic" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0D0E19</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#FF826F</item>
+        <item name="android:navigationBarColor">#0D0E19</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

@@ -1,0 +1,76 @@
+services:
+  library:
+    image: starmic-library:2.11.2
+    pull_policy: never
+    container_name: starmic-library
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2048m
+    pids_limit: 320
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:19325:8095"
+    volumes:
+      - ./library:/data
+    tmpfs:
+      - /data/.cache:rw,nosuid,nodev,size=192m
+      - /tmp:rw,nosuid,nodev,size=160m
+    logging:
+      driver: json-file
+      options:
+        max-size: "4m"
+        max-file: "2"
+  playlist-sync:
+    image: starmic-library:2.11.2
+    pull_policy: never
+    container_name: starmic-playlist-sync
+    entrypoint: ["python3", "-IB", "/playlist_sync.py"]
+    restart: unless-stopped
+    network_mode: "container:starmic-library"
+    depends_on: [library]
+    user: "${STARMIC_UID:?Set STARMIC_UID}:${STARMIC_GID:?Set STARMIC_GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    volumes:
+      - ./playlist_sync.py:/playlist_sync.py:ro
+      - ./private/owner-password:/run/owner-password:ro
+      - ./sync:/sync
+  starmic:
+    build: .
+    image: starmic:0.6.0-preview.1
+    container_name: starmic
+    depends_on: [library]
+    restart: unless-stopped
+    user: "${STARMIC_UID:?Set STARMIC_UID}:${STARMIC_GID:?Set STARMIC_GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 96
+    mem_limit: 160m
+    # 只在家庭网卡上发送发现广播，HTTP 仅绑定指定的 NAS 地址。
+    network_mode: host
+    environment:
+      STARMIC_ADDR: "${STARMIC_HOST:?Set STARMIC_HOST}:9321"
+      STARMIC_LAN_CIDR: "${STARMIC_LAN_CIDR:-}"
+      STARMIC_ORIGIN: "http://${STARMIC_HOST:?Set STARMIC_HOST}:9321"
+      STARMIC_MA_URL: "http://127.0.0.1:19325"
+      STARMIC_MA_PROVIDER: "qqmusic"
+      STARMIC_MA_TOKEN_FILE: "/run/secrets/library_token"
+      STARMIC_TV_PIN_FILE: "/run/secrets/tv_pin"
+      STARMIC_UPDATE_DIR: "/updates"
+      STARMIC_SYNC_SOCKET: "/sync/playlist.sock"
+      STARMIC_DEMO: "0"
+      GOMEMLIMIT: "96MiB"
+    volumes:
+      - ./data:/data
+      - ./secrets:/run/secrets:ro
+      - ./sync:/sync:ro
+      - ./updates:/updates:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"

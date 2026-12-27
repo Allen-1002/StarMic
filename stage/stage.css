@@ -1,0 +1,248 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #fff7f5;
+  background: #100f1a;
+  font-variant-numeric: tabular-nums;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(ellipse at 24% 66%, #4527466b, transparent 52%),
+    radial-gradient(ellipse at 91% 7%, #54262e4f, transparent 42%),
+    linear-gradient(155deg, #181524, #0a0b13);
+}
+[hidden] {
+  display: none !important;
+}
+header,
+footer,
+main {
+  width: min(89vw, 1600px);
+  margin: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+header,
+footer {
+  padding: 30px 0;
+  gap: 16px;
+}
+.brand {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: clamp(20px, 2vw, 33px);
+  font-weight: 700;
+}
+.brand img {
+  width: 1.65em;
+}
+.brand b {
+  color: #ffc6aa;
+  letter-spacing: -0.05em;
+}
+#status,
+#variant {
+  color: #ffcaad;
+  border: 1px solid #ffc5a825;
+  border-radius: 50px;
+  background: #ffc5a809;
+  padding: 0.5em 1em;
+  font-weight: 600;
+}
+main {
+  flex: 1;
+  gap: 6vw;
+  padding-block: 15px;
+  justify-content: space-evenly;
+}
+#screen {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+#home img {
+  display: block;
+  width: min(100%, 74vh);
+  margin: auto;
+}
+aside {
+  width: clamp(235px, 24vw, 390px);
+  background: linear-gradient(150deg, #ffffff0a, transparent 80%), #1c1927c9;
+  padding: clamp(22px, 2.1vw, 42px);
+  text-align: center;
+  border: 1px solid #ffffff18;
+  border-radius: 32px;
+  box-shadow: 0 24px 70px #03031244;
+}
+h2 {
+  margin: 0 0 1em;
+  font-size: clamp(21px, 1.65vw, 32px);
+}
+.frame {
+  background: white;
+  aspect-ratio: 1;
+  border-radius: 16px;
+  overflow: hidden;
+}
+#qr {
+  width: 100%;
+  height: 100%;
+}
+#code {
+  font-size: clamp(24px, 2.45vw, 44px);
+  font-weight: 650;
+  letter-spacing: 0.16em;
+  padding: 0.56em 0 0.64em;
+}
+a,
+button {
+  color: #ffcfb3;
+  text-decoration: none;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+#remote,
+button {
+  color: #211015;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5em;
+  border: 0;
+  width: 100%;
+  font-size: clamp(16px, 1.25vw, 22px);
+  background: linear-gradient(115deg, #ffc48f, #ff8d7f);
+  border-radius: 15px;
+  padding: 0.85em;
+}
+a:hover {
+  filter: brightness(1.16);
+}
+#meta {
+  display: flex;
+  gap: 1.3em;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+}
+h1 {
+  font-size: clamp(28px, 2.5vw, 48px);
+  margin: 0;
+}
+#artist {
+  color: #cbc4d5;
+  font-size: clamp(18px, 1.5vw, 34px);
+}
+#lyric {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3vh;
+  min-height: 46vh;
+  line-height: 1.5;
+  font-weight: 600;
+}
+#lyric > * {
+  min-height: 1.5em;
+}
+#previous,
+#next {
+  color: #aaa2b9;
+  font-size: clamp(21px, 2.35vw, 47px);
+}
+#previous {
+  opacity: 0.52;
+}
+#line {
+  font-size: clamp(30px, 4vw, 80px);
+  color: #ffc195;
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+#seek {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  color: #ccc5d9;
+}
+#seek > div {
+  flex: 1;
+  background: #ffffff1f;
+  height: 6px;
+  border-radius: 9px;
+}
+#fill {
+  display: block;
+  background: linear-gradient(90deg, #ff7a86, #ffc492);
+  height: 100%;
+  border-radius: 9px;
+  width: 0;
+}
+footer {
+  font-size: clamp(16px, 1.4vw, 24px);
+  color: #ddd4e2;
+}
+footer a {
+  flex-shrink: 0;
+}
+@media (max-width: 760px) {
+  header,
+  footer {
+    padding: 22px 0;
+  }
+  main {
+    flex-direction: column;
+    justify-content: center;
+    gap: 22px;
+  }
+  #screen {
+    flex: 0 1 auto;
+    width: 100%;
+  }
+  #home img {
+    max-height: 28vh;
+  }
+  aside {
+    width: min(280px, 85vw);
+  }
+  #lyric {
+    min-height: 32vh;
+    gap: 14px;
+  }
+  #meta {
+    gap: 10px;
+  }
+  #status {
+    font-size: 14px;
+    padding: 0.4em 0.65em;
+  }
+  #variant {
+    font-size: 14px;
+  }
+  #code {
+    font-size: 27px;
+  }
+  #screen:has(#song:not([hidden])) + aside .frame {
+    display: none;
+  }
+  #screen:has(#song:not([hidden])) + aside h2 {
+    display: none;
+  }
+  #screen:has(#song:not([hidden])) + aside {
+    padding: 14px;
+  }
+  #screen:has(#song:not([hidden])) + aside #code {
+    padding-top: 0;
+  }
+}

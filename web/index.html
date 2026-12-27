@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#10101a" />
+    <title>星麦 StarMic</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/collection.js" defer></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="bar shell">
+      <div class="brand" aria-label="星麦 StarMic">
+        <img alt="" src="/mark.svg" /><b>星麦</b><span>StarMic</span>
+      </div>
+      <div id="entryLinks">
+        <a id="demoLink" hidden href="/demo" target="_blank" rel="noopener"
+          ><span data-icon="wave"></span>静音演示</a
+        >
+        <a id="apkLink" href="/download/StarMic-TV.apk" download
+          ><span data-icon="download"></span>电视版 APK</a
+        >
+      </div>
+      <div id="session" hidden>
+        <span id="roomName" hidden></span>
+        <span id="mode" class="badge"></span
+        ><span class="dot" id="online" role="status"></span>
+        <button
+          id="invite"
+          type="button"
+          aria-haspopup="dialog"
+          aria-controls="inviteDialog"
+        >
+          <span data-icon="qr"></span>扫码点歌
+        </button>
+        <button
+          id="disconnect"
+          class="icon"
+          type="button"
+          aria-label="断开连接"
+          title="断开连接"
+          data-icon="exit"
+        ></button>
+      </div>
+    </header>
+    <main class="shell">
+      <section id="pair">
+        <div class="stage">
+          <img src="/microphone.svg" alt="" fetchpriority="high" />
+        </div>
+        <form id="pairForm" autocomplete="off">
+          <div class="signal" data-icon="tv"></div>
+          <div id="roomChoices" hidden>
+            <h1 id="discoveryTitle">选择电视</h1>
+            <div id="roomList"></div>
+            <button id="useCode" type="button">使用配对码</button>
+          </div>
+          <div id="manual">
+            <h1><label for="code">电视配对码</label></h1>
+            <div class="code-line">
+              <div id="boxes" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span
+                ><span></span>
+              </div>
+              <input
+                type="text"
+                id="code"
+                inputmode="numeric"
+                maxlength="6"
+                pattern="[0-9]{6}"
+                autocomplete="one-time-code"
+                enterkeyhint="go"
+                required
+              />
+            </div>
+            <button type="submit" class="primary" id="join" disabled>
+              连接电视 <span data-icon="arrow"></span>
+            </button>
+            <button id="showRooms" type="button" hidden>选择电视</button>
+          </div>
+          <div id="pairError" role="alert"></div>
+        </form>
+      </section>
+      <div id="playbackError" role="alert" hidden></div>
+      <section id="room" data-view="search" hidden>
+        <div class="library">
+          <nav aria-label="歌房">
+            <button data-tab="search" aria-pressed="true">
+              <span data-icon="search"></span>搜歌
+            </button>
+            <button
+              data-tab="playlists"
+              id="playlistTab"
+              aria-pressed="false"
+              hidden
+            >
+              <span data-icon="albums"></span>歌单
+            </button>
+            <button data-tab="queue" aria-pressed="false">
+              <span data-icon="queue"></span>已点 <span id="count">0</span>
+            </button>
+            <button data-tab="remote" aria-pressed="false">
+              <span data-icon="remote"></span>遥控
+            </button>
+          </nav>
+          <div id="searchPane">
+            <form id="finder" role="search">
+              <span data-icon="search"></span>
+              <input
+                id="query"
+                type="search"
+                placeholder="搜索歌名、歌手"
+                maxlength="80"
+                autocomplete="off"
+                enterkeyhint="search"
+                aria-label="搜索歌名、歌手"
+              />
+              <button
+                aria-label="清空"
+                class="icon"
+                id="clear"
+                type="button"
+                data-icon="close"
+                hidden
+              ></button>
+              <button class="primary" type="submit" id="searchButton">
+                搜索
+              </button>
+            </form>
+            <h2 id="resultsTitle">在线曲库</h2>
+            <div id="results" class="list"></div>
+            <button id="more" type="button" hidden>加载更多</button>
+          </div>
+          <section id="playlistPane" hidden>
+            <div id="playlistOverview">
+              <div class="collection-head">
+                <h2>我的歌单</h2>
+                <button
+                  type="button"
+                  id="refreshPlaylists"
+                  class="icon"
+                  aria-label="刷新歌单"
+                  title="刷新歌单"
+                  data-icon="restart"
+                ></button>
+              </div>
+              <div id="playlistList"></div>
+            </div>
+            <div id="playlistDetail" hidden>
+              <div class="collection-head">
+                <button
+                  type="button"
+                  class="icon"
+                  id="playlistBack"
+                  aria-label="返回我的歌单"
+                  data-icon="back"
+                ></button>
+                <h2 id="playlistName"></h2>
+                <button
+                  id="refreshSongs"
+                  class="icon"
+                  type="button"
+                  aria-label="刷新歌曲"
+                  title="刷新歌曲"
+                  data-icon="restart"
+                ></button>
+                <button id="addMany" type="button" class="primary" disabled>
+                  <span data-icon="addQueue"></span
+                  ><span id="batchLabel">全部点歌</span>
+                </button>
+              </div>
+              <div id="playlistSongs" class="list"></div>
+            </div>
+            <div id="playlistStatus" role="status" hidden></div>
+            <button
+              id="playlistMore"
+              class="collection-more"
+              type="button"
+              hidden
+            >
+              加载更多
+            </button>
+          </section>
+          <div id="queuePane" hidden>
+            <h2>待唱歌曲</h2>
+            <div id="queued" class="list"></div>
+          </div>
+        </div>
+        <section class="player" aria-label="遥控">
+          <div class="player-art" id="art"></div>
+          <div class="song-head">
+            <h2 id="currentTitle">等待点歌</h2>
+            <div id="currentArtist"></div>
+          </div>
+          <div id="lyrics" hidden>
+            <div id="line"></div>
+            <div id="nextLine"></div>
+          </div>
+          <div class="timeline" id="timebar" hidden>
+            <input
+              id="seek"
+              class="range"
+              type="range"
+              min="0"
+              max="1"
+              step="1"
+              value="0"
+              aria-label="播放进度"
+              hidden
+              disabled
+            />
+            <progress id="progress" aria-label="播放进度" max="1"></progress>
+            <div><span id="time">0:00</span><span id="duration"></span></div>
+          </div>
+          <div class="controls" id="controls">
+            <button
+              class="icon"
+              id="previous"
+              data-action="previous"
+              type="button"
+              aria-label="上一首"
+              title="上一首"
+              data-icon="previous"
+              disabled
+            ></button>
+            <button
+              class="primary icon"
+              id="pause"
+              data-action="pause"
+              type="button"
+              aria-label="暂停"
+              data-icon="pause"
+              disabled
+            ></button>
+            <button
+              class="icon"
+              data-action="next"
+              id="next"
+              type="button"
+              aria-label="下一首"
+              data-icon="next"
+              disabled
+            ></button>
+          </div>
+          <div id="volumeRow" hidden>
+            <button
+              id="mute"
+              class="icon"
+              type="button"
+              aria-label="静音"
+              title="静音"
+              data-icon="sound"
+              disabled
+            ></button>
+            <input
+              id="volume"
+              class="range"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              value="100"
+              aria-label="星麦音量"
+              disabled
+            />
+            <output id="volumeText" for="volume">100%</output>
+          </div>
+          <div id="songTools" hidden>
+            <button id="restart" data-action="restart" type="button" disabled>
+              <span data-icon="restart"></span>重唱
+            </button>
+            <button id="vocal" data-action="vocal" type="button" disabled>
+              <span id="vocalIcon" data-icon="mic"></span
+              ><span id="track">原唱</span>
+            </button>
+            <button id="findBacking" type="button" hidden>
+              <span data-icon="search"></span>搜伴奏
+            </button>
+          </div>
+        </section>
+        <div id="mini" hidden>
+          <button id="miniInfo" type="button" aria-label="打开遥控">
+            <span id="miniArt"></span><span id="miniTitle"></span>
+          </button>
+          <button
+            class="icon"
+            data-action="pause"
+            id="miniPause"
+            aria-label="暂停"
+            data-icon="pause"
+          ></button>
+          <button
+            class="icon"
+            data-action="next"
+            aria-label="下一首"
+            data-icon="next"
+          ></button>
+        </div>
+      </section>
+    </main>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="inviteDialog" aria-labelledby="inviteTitle">
+      <div class="qr-head">
+        <h2 id="inviteTitle">扫码点歌</h2>
+        <button
+          id="closeInvite"
+          class="icon"
+          type="button"
+          aria-label="关闭"
+          data-icon="close"
+        ></button>
+      </div>
+      <div id="qrFrame">
+        <img alt="歌房二维码" id="inviteQR" hidden />
+        <div id="qrState" role="status">加载中</div>
+      </div>
+      <div id="inviteRoom" hidden></div>
+    </dialog>
+    <dialog id="moveDialog" aria-labelledby="moveLabel">
+      <form id="moveForm">
+        <h2 id="moveLabel">调整顺序</h2>
+        <div id="moveTitle"></div>
+        <label for="slot">移动至</label>
+        <select id="slot"></select>
+        <div>
+          <button id="moveCancel" type="button">取消</button
+          ><button id="moveApply" type="submit" class="primary">移动</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="confirm">
+      <form method="dialog">
+        <h2>断开连接？</h2>
+        <div>
+          <button value="cancel">取消</button
+          ><button id="leave" class="primary" value="ok">断开</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
