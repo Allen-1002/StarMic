@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.6.0-preview.1"
+const version = "0.7.0"
 
 //go:embed web/* stage/*
 var ui embed.FS
@@ -25,6 +25,14 @@ func env(k, def string) string {
 	return def
 }
 func main() {
+	if os.Getenv("STARMIC_SUPERVISE") == "1" && len(os.Args) == 1 {
+		os.Exit(supervise())
+	}
+	if runServer() {
+		os.Exit(42)
+	}
+}
+func runServer() bool {
 	origin := strings.TrimRight(env("STARMIC_ORIGIN", "http://127.0.0.1:9321"), "/")
 	if err := validateOrigin(origin); err != nil {
 		log.Fatal(err)
@@ -71,11 +79,23 @@ func main() {
 			delete(h.sessions, k)
 		}
 	}
+	h.mv, err = loadMV(os.Getenv("STARMIC_MV_DIR"))
+	if err != nil {
+		log.Print("MV catalog unavailable, using audio only")
+		h.mv, _ = loadMV("")
+	}
+	h.admin, err = newAdmin(h)
+	if err != nil {
+		log.Fatal(err)
+	}
 	files, _ := fs.Sub(ui, "web")
 	stage, _ := fs.Sub(ui, "stage")
 	srv := &http.Server{Addr: env("STARMIC_ADDR", "127.0.0.1:9321"), Handler: h.routes(files, stage, os.Getenv("STARMIC_APK")), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 55 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	if h.admin != nil {
+		go h.admin.updates.loop(ctx, stop)
+	}
 	go h.lan.advertise(ctx)
 	go func() {
 		ticker := time.NewTicker(time.Second)
@@ -99,4 +119,7 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.upgrading
 }

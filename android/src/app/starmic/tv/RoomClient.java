@@ -254,6 +254,11 @@ final class RoomClient {
         }
     }
 
+    VideoInput openVideo(String id) {
+        if (closed) throw new IllegalStateException("Room closed");
+        return new VideoInput(server,id,token);
+    }
+
     void send(RoomState current, String action) {
         submit(current, action, -1);
     }
@@ -265,6 +270,7 @@ final class RoomClient {
 
     private void submit(RoomState current, String action, long position) {
         if (closed || token.isEmpty() || current == null || !current.playing) return;
+        if ("mv".equals(action) && !current.mvAvailable) return;
         if ("previous".equals(action) && !current.hasPrevious) return;
         if ("vocal".equals(action) && !current.canReduce && !current.backing) return;
         if ("seek".equals(action) && (!current.canSeek || position < 0)) return;
@@ -343,6 +349,7 @@ final class RoomClient {
         try {
             if (closed) throw new IOException();
             c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("X-StarMic-Version", Defaults.VERSION);
             c.setUseCaches(false);
             c.setConnectTimeout(4500);
             c.setReadTimeout(path.startsWith("/api/state?") || path.equals("/api/tv/connect") ? 22000 : 6500);

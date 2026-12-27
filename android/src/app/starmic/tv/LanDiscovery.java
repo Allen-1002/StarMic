@@ -120,6 +120,7 @@ final class LanDiscovery {
             c.setConnectTimeout(850);
             c.setReadTimeout(950);
             c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("X-StarMic-Version", Defaults.VERSION);
             c.setUseCaches(false);
             c.setRequestProperty("Accept","application/json");
             if (c.getResponseCode() != 200) return;

@@ -1,0 +1,243 @@
+package app.starmic.tv;
+
+import android.content.Context;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.os.SystemClock;
+import android.view.Surface;
+import android.view.TextureView;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Silent background only. A clip can never acquire audio focus or advance the queue. */
+final class MovieLayer extends TextureView implements TextureView.SurfaceTextureListener {
+    private final Stage stage;
+    private final ExecutorService decoder = Executors.newSingleThreadExecutor(
+            task -> new Thread(task,"starmic-picture"));
+    private RoomClient owner;
+    private RoomState latest;
+    private Job job;
+
+    MovieLayer(Context context, Stage stage) {
+        super(context);
+        this.stage = stage;
+        setFocusable(false);
+        setClickable(false);
+        setOpaque(false);
+        setSurfaceTextureListener(this);
+    }
+
+    void sync(RoomClient client, RoomState state) {
+        if (job != null && (owner!=client || state==null || !job.matches(state))) stop();
+        latest = state;
+        owner = client;
+        if (state==null || client==null || state.mv.isEmpty() || !isAvailable()) return;
+        if (job!=null) {
+            job.update(state);
+            return;
+        }
+        SurfaceTexture texture = getSurfaceTexture();
+        if (texture==null) return;
+        job = new Job(client,state,texture);
+        decoder.execute(job);
+    }
+
+    void stop() {
+        latest = null;
+        owner = null;
+        if (job!=null) job.cancel();
+        job = null;
+        setShown(false);
+    }
+
+    void destroy() {
+        stop();
+        decoder.shutdownNow();
+    }
+
+    private void setShown(boolean value) {
+        if (stage.videoVisible==value) return;
+        stage.videoVisible = value;
+        stage.invalidate();
+    }
+
+    private void fit() {
+        if (job==null || job.aspect<=0 || getWidth()==0 || getHeight()==0) return;
+        float scale = job.aspect*getHeight()/getWidth();
+        Matrix m = new Matrix();
+        m.setScale(Math.min(scale,1),Math.min(1/scale,1),getWidth()/2f,getHeight()/2f);
+        setTransform(m);
+    }
+
+    @Override public void onSurfaceTextureAvailable(SurfaceTexture t,int w,int h) { sync(owner,latest); }
+    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h) { fit(); }
+    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
+        if (job!=null) job.cancel();
+        job=null;
+        setShown(false);
+        return true;
+    }
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture t) {
+        if (job!=null && job.hasFrame && !job.cancelled && job.texture==t) setShown(true);
+    }
+
+    private final class Job implements Runnable {
+        final RoomClient client;
+        final SurfaceTexture texture;
+        volatile RoomState state;
+        volatile long revision;
+        volatile boolean cancelled, hasFrame;
+        volatile VideoInput input;
+        float aspect;
+
+        Job(RoomClient client, RoomState state, SurfaceTexture texture) {
+            this.client=client;
+            this.state=state;
+            this.texture=texture;
+        }
+        boolean matches(RoomState next) {
+            return state.mv.equals(next.mv) && state.entry.equals(next.entry)
+                    && state.instance.equals(next.instance);
+        }
+        void update(RoomState next) {
+            boolean seek = next.mvOffsetMs!=state.mvOffsetMs ||
+                    Math.abs(next.position()-state.position())>150;
+            state=next;
+            if (seek) revision++;
+        }
+        void cancel() {
+            cancelled=true;
+            VideoInput current=input;
+            if (current!=null) current.close();
+        }
+        long target() {
+            RoomState snap=state;
+            return VideoPolicy.target(snap.position(),snap.mvOffsetMs);
+        }
+        void clearFrame() {
+            hasFrame=false;
+            post(() -> { if (job==this && !hasFrame) setShown(false); });
+        }
+        @Override public void run() {
+            if (cancelled) return;
+            MediaExtractor extractor = new MediaExtractor();
+            MediaCodec codec=null;
+            Surface surface=null;
+            try {
+                input=client.openVideo(state.mv);
+                if (cancelled) return;
+                extractor.setDataSource(input);
+                MediaFormat format=null;
+                for (int i=0;i<extractor.getTrackCount();i++) {
+                    MediaFormat candidate=extractor.getTrackFormat(i);
+                    String mime=candidate.getString(MediaFormat.KEY_MIME);
+                    if (mime!=null && mime.startsWith("video/")) {
+                        extractor.selectTrack(i);
+                        format=candidate;
+                        break;
+                    }
+                }
+                if (format==null || cancelled) return;
+                int w=format.getInteger(MediaFormat.KEY_WIDTH), h=format.getInteger(MediaFormat.KEY_HEIGHT);
+                if (w<=0 || h<=0 || (long)w*h>4096L*2304) throw new IOException("Unsupported dimensions");
+                int rotate=format.containsKey(MediaFormat.KEY_ROTATION) ?
+                        format.getInteger(MediaFormat.KEY_ROTATION) : 0;
+                post(() -> {
+                    if (job==this) {
+                        aspect=rotate%180==0 ? w/(float)h : h/(float)w;
+                        fit();
+                    }
+                });
+                long duration=format.containsKey(MediaFormat.KEY_DURATION)
+                        ? format.getLong(MediaFormat.KEY_DURATION)/1000 : 0;
+                if (cancelled) return;
+                surface=new Surface(texture);
+                codec=MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+                codec.configure(format,surface,null,0);
+                codec.start();
+                render(extractor,codec,duration);
+            } catch (IOException | RuntimeException ignored) {
+                // An unavailable or unsupported picture must not affect the current song.
+            } catch (InterruptedException finished) {
+                Thread.currentThread().interrupt();
+            } finally {
+                clearFrame();
+                if (codec!=null) try {codec.release();} catch (RuntimeException ignored) {}
+                if (surface!=null) surface.release();
+                extractor.release();
+                if (input!=null) input.close();
+            }
+        }
+
+        private void render(MediaExtractor source, MediaCodec codec, long duration)
+                throws InterruptedException, IOException {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long seen = -1, lastOutput = SystemClock.elapsedRealtime();
+            boolean exhausted=false, eos=false;
+            while (!cancelled) {
+                long pos=target();
+                if (pos<0 || (duration>0 && pos>=duration)) {
+                    if (hasFrame) clearFrame();
+                    Thread.sleep(35);
+                    continue;
+                }
+                if (seen!=revision) {
+                    // Flushing immediately after start can discard codec-specific
+                    // parameter sets before the first sync sample reaches the decoder.
+                    if (seen>=0) codec.flush();
+                    seen=revision;
+                    if (hasFrame) clearFrame();
+                    source.seekTo(Math.min(pos,Long.MAX_VALUE/1000)*1000,
+                            MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                    exhausted=eos=false;
+                    lastOutput=SystemClock.elapsedRealtime();
+                }
+                if (eos || (state.paused && hasFrame)) {
+                    if (eos && duration<=0 && hasFrame) clearFrame();
+                    Thread.sleep(30);
+                    lastOutput=SystemClock.elapsedRealtime();
+                    continue;
+                }
+                if (!exhausted) {
+                    int i=codec.dequeueInputBuffer(2000);
+                    if (i>=0) {
+                        ByteBuffer dst=codec.getInputBuffer(i);
+                        if (dst==null) throw new IOException("Missing input");
+                        int size=source.readSampleData(dst,0);
+                        if (size<0) {
+                            codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            exhausted=true;
+                        } else {
+                            codec.queueInputBuffer(i,0,size,source.getSampleTime(),0);
+                            source.advance();
+                        }
+                    }
+                }
+                int out=codec.dequeueOutputBuffer(info,4000);
+                if (out<0) {
+                    if (SystemClock.elapsedRealtime()-lastOutput>6000) throw new IOException("Movie stalled");
+                    continue;
+                }
+                long pts=info.presentationTimeUs/1000;
+                // Use the same room clock as lyrics. Never change playback speed,
+                // audio, or room position in response to a video timestamp.
+                while (!cancelled && seen==revision && pts>target()+7) {
+                    if (state.paused && !hasFrame) break;
+                    Thread.sleep(8);
+                    lastOutput=SystemClock.elapsedRealtime();
+                }
+                boolean render=!cancelled && seen==revision && info.size>0 && pts>=target()-55;
+                if (render) hasFrame=true;
+                codec.releaseOutputBuffer(out,render);
+                eos=(info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                lastOutput=SystemClock.elapsedRealtime();
+            }
+        }
+    }
+}

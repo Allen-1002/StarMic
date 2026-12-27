@@ -22,14 +22,15 @@ const (
 )
 
 type Song struct {
-	ID        string `json:"id"`
-	EntryID   string `json:"entryId,omitempty"`
-	Title     string `json:"title"`
-	Artist    string `json:"artist"`
-	Duration  int64  `json:"durationMs"`
-	Backing   bool   `json:"backing"`
-	Playable  bool   `json:"playable"`
-	HasLyrics bool   `json:"hasLyrics"`
+	MVAvailable bool   `json:"mvAvailable,omitempty"`
+	ID          string `json:"id"`
+	EntryID     string `json:"entryId,omitempty"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	Duration    int64  `json:"durationMs"`
+	Backing     bool   `json:"backing"`
+	Playable    bool   `json:"playable"`
+	HasLyrics   bool   `json:"hasLyrics"`
 }
 type Word struct {
 	At   int64  `json:"atMs"`
@@ -42,6 +43,8 @@ type Line struct {
 	Text  string `json:"text"`
 }
 type State struct {
+	MV            string `json:"mv,omitempty"`
+	MVOffset      int64  `json:"mvOffsetMs,omitempty"`
 	Volume        int    `json:"volume"`
 	HasPrevious   bool   `json:"hasPrevious"`
 	CanSeek       bool   `json:"canSeek"`
@@ -65,6 +68,7 @@ type State struct {
 	Lyrics        []Line `json:"lyrics"`
 }
 type Action struct {
+	MV        bool     `json:"mv,omitempty"`
 	IDs       []string `json:"ids,omitempty"`
 	TargetID  string   `json:"targetId,omitempty"`
 	Volume    *int     `json:"volume,omitempty"`
@@ -110,7 +114,7 @@ type Sample struct {
 }
 
 func sample(id, title, artist, initials string, backing, playable bool, seconds int64, lines ...string) Sample {
-	return Sample{Song{id, "", title, artist, seconds * 1000, backing, playable, len(lines) > 0}, initials, lines}
+	return Sample{Song{false, id, "", title, artist, seconds * 1000, backing, playable, len(lines) > 0}, initials, lines}
 }
 
 var fixtures = []Sample{

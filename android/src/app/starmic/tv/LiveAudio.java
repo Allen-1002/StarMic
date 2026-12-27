@@ -67,6 +67,7 @@ final class LiveAudio implements PcmProtocol.Output {
                 http.setReadTimeout(13000);
                 http.setUseCaches(false);
                 http.setInstanceFollowRedirects(false);
+                http.setRequestProperty("X-StarMic-Version", Defaults.VERSION);
                 http.setRequestProperty("Authorization", "Bearer " + token);
                 http.setRequestProperty("Accept", "application/octet-stream");
                 http.setRequestProperty("Accept-Encoding", "identity");

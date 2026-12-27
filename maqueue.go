@@ -160,6 +160,28 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 		return context.Canceled
 	}
 	prev := p.room.State
+	video := ""
+	var offsetMS int64
+	if cur != nil {
+		video, offsetMS = p.h.matchVideo(q.Current.Media)
+		cur.MVAvailable = video != ""
+	}
+	p.room.videoID, p.room.videoOffset = video, offsetMS
+	if cur == nil && (q.Ended || q.Items == 0) {
+		p.room.mvChoices = nil
+	}
+	// Turn a requested clip into an entry-specific choice as soon as MA
+	// assigns a queue ID, so removing and re-adding a song starts clean.
+	if len(p.room.mvChoices) > 0 {
+		for _, item := range p.items {
+			clip, _ := p.h.matchVideo(item.Media)
+			key := "pending:" + clip
+			if clip != "" && p.room.mvChoices[key] {
+				delete(p.room.mvChoices, key)
+				p.room.mvChoices[item.Entry] = true
+			}
+		}
+	}
 	if q.Status == "idle" && cur != nil && prev.Paused && prev.Instance == id && prev.Position > 0 && q.Elapsed == 0 {
 		pos = prev.Position
 	}
@@ -170,6 +192,12 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 		cur.HasLyrics = true
 	}
 	fresh := prev
+	fresh.MV = ""
+	fresh.MVOffset = 0
+	if video != "" && p.room.mvChoices[id] {
+		fresh.MV = video
+		fresh.MVOffset = offsetMS
+	}
 	fresh.OutputReady = true
 	fresh.CanConnect = false
 	fresh.CanLogout = p.m.domain == "qqmusic"
@@ -188,7 +216,7 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	fresh.Lyrics = lines
 	fresh.Position = pos
 	fresh.PlaybackError = ""
-	if force || prev.HasPrevious != fresh.HasPrevious || prev.Paused != paused || prev.Instance != id || !prev.OutputReady || !prev.Connected || prev.SourceStatus != label || !slices.Equal(prev.Queue, next) || !sameItem(prev.Current, cur) || len(prev.Lyrics) != len(lines) || hasWords(prev.Lyrics) != hasWords(lines) || math.Abs(float64(p.room.position(now)-pos)) > 350 {
+	if force || prev.MV != fresh.MV || prev.MVOffset != fresh.MVOffset || prev.HasPrevious != fresh.HasPrevious || prev.Paused != paused || prev.Instance != id || !prev.OutputReady || !prev.Connected || prev.SourceStatus != label || !slices.Equal(prev.Queue, next) || !sameItem(prev.Current, cur) || len(prev.Lyrics) != len(lines) || hasWords(prev.Lyrics) != hasWords(lines) || math.Abs(float64(p.room.position(now)-pos)) > 350 {
 		p.publish(fresh, now)
 	}
 	if id != p.lyricsID {

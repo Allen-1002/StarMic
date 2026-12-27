@@ -146,8 +146,10 @@ func (p *maPlayer) lists(ctx context.Context, key string, page int, refresh bool
 			continue
 		}
 		song := track.display()
+		video, _ := p.h.matchVideo(&track)
+		song.MVAvailable = video != ""
 		if song.Playable {
-			tk := ticket{uri: track.URI, until: now.Add(30 * time.Minute)}
+			tk := ticket{video: video, uri: track.URI, until: now.Add(30 * time.Minute)}
 			// An MA Track from the playlist avoids a sequential item lookup per
 			// URI for a long batch. These objects never come from the browser.
 			if track.ID != "" && (track.Provider == source || track.Provider == p.m.domain) && len(item) <= 8192 && len(track.Links) > 0 {

@@ -223,6 +223,7 @@ func (t maTrack) display() Song {
 }
 
 type ticket struct {
+	video string
 	track json.RawMessage
 	uri   string
 	until time.Time
@@ -294,8 +295,10 @@ func (p *maPlayer) search(ctx context.Context, word string, page int) (Results, 
 			break
 		}
 		song := track.display()
+		video, _ := p.h.matchVideo(&track)
+		song.MVAvailable = video != ""
 		if song.Playable {
-			p.tickets[song.ID] = ticket{uri: track.URI, until: now.Add(15 * time.Minute)}
+			p.tickets[song.ID] = ticket{video: video, uri: track.URI, until: now.Add(15 * time.Minute)}
 		}
 		result.Songs = append(result.Songs, song)
 	}
@@ -444,8 +447,20 @@ func (p *maPlayer) resolveLyrics(ctx context.Context, track *maTrack) []Line {
 			track = &detail
 		}
 	}
-	if p.m.domain == "qqmusic" && p.m.lyrics != nil && p.m.accepts(track) {
-		if lines := p.m.lyrics.lookup(ctx, track); usableLyrics(lines) {
+	if p.m.domain == "qqmusic" && p.m.accepts(track) {
+		sources := p.m.lyrics
+		if p.h.admin != nil {
+			mode := p.h.preferences().Lyrics
+			if mode == "library" {
+				return partial
+			}
+			sources = newLyricSources()
+			sources.lrclib = mode == "qqmusic+lrclib"
+		}
+		if sources == nil {
+			return partial
+		}
+		if lines := sources.lookup(ctx, track); usableLyrics(lines) {
 			return lines
 		}
 	}
@@ -486,6 +501,9 @@ func (p *maPlayer) status(err error) {
 		}
 	}
 	if s.OutputReady || s.SourceStatus != msg {
+		if err != nil && err != errNoOutput && err != errNoProvider {
+			p.h.admin.record("播放连接异常，正在重试")
+		}
 		s.CanConnect = err == errNoProvider && p.m.domain == "qqmusic"
 		s.CanLogout = err == errReconnect
 		s.Position = p.room.position(time.Now().UnixMilli())
@@ -518,10 +536,21 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 		}
 	}
 	s := p.room.State
-	if a.Action == "volume" || a.Action == "vocal" {
+	if a.Action == "volume" || a.Action == "vocal" || a.Action == "mv" {
 		defer p.h.mu.Unlock()
 		next := p.room.Record
-		if a.Action == "volume" {
+		if a.Action == "mv" {
+			if s.Current == nil || s.Current.EntryID != a.EntryID || !s.Current.MVAvailable || p.room.videoID == "" || !p.h.preferences().MVEnabled {
+				return State{}, errStale
+			}
+			if s.MV == "" {
+				next.State.MV = p.room.videoID
+				next.State.MVOffset = p.room.videoOffset
+			} else {
+				next.State.MV = ""
+				next.State.MVOffset = 0
+			}
+		} else if a.Action == "volume" {
 			if a.Volume == nil || *a.Volume < 0 || *a.Volume > 100 {
 				return State{}, errors.New("音量无效")
 			}
@@ -543,11 +572,17 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 		if err := p.h.commit(p.room, next); err != nil {
 			return State{}, errors.New("未能保存控制状态")
 		}
+		if a.Action == "mv" {
+			if p.room.mvChoices == nil {
+				p.room.mvChoices = map[string]bool{}
+			}
+			p.room.mvChoices[a.EntryID] = next.State.MV != ""
+		}
 		return p.room.snapshot(time.Now().UnixMilli()), nil
 	}
 	p.h.mu.Unlock()
 	args := map[string]any{"queue_id": p.queueID}
-	var cmd string
+	var cmd, requestedMV string
 	movedTo := -1
 	switch a.Action {
 	case "add", "addMany":
@@ -575,6 +610,12 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 				if item.ID == a.ID {
 					return State{}, errors.New("已在队列")
 				}
+			}
+			if a.MV {
+				if key.video == "" || !p.h.preferences().MVEnabled {
+					return State{}, errors.New("暂无片源")
+				}
+				requestedMV = key.video
 			}
 			args["media"] = key.uri
 		}
@@ -691,6 +732,15 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 	if p.room.player != p {
 		p.h.mu.Unlock()
 		return State{}, errNoOutput
+	}
+	if a.Action == "remove" {
+		delete(p.room.mvChoices, a.EntryID)
+	}
+	if requestedMV != "" {
+		if p.room.mvChoices == nil {
+			p.room.mvChoices = map[string]bool{}
+		}
+		p.room.mvChoices["pending:"+requestedMV] = true
 	}
 	old := p.room.Requests
 	p.room.Requests = append(old[max(0, len(old)-127):], receipt)

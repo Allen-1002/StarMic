@@ -40,7 +40,7 @@ func (h *hub) disconnectQQ(ctx context.Context, owner *room) connectResult {
 	flow.mu.Lock()
 	defer flow.mu.Unlock()
 	h.mu.Lock()
-	allowed := owner.State.CanLogout && owner.player != nil && owner.State.Connected
+	allowed := owner == nil || (owner.State.CanLogout && owner.player != nil && owner.State.Connected)
 	h.mu.Unlock()
 	if !allowed || flow.id != "" {
 		return connectionError("请确认当前账号状态")
@@ -107,6 +107,10 @@ func (h *hub) disconnectQQ(ctx context.Context, owner *room) connectResult {
 		v.Lyrics = nil
 		v.Queue = nil
 		v.Current = nil
+		v.MV = ""
+		v.MVOffset = 0
+		room.mvChoices = nil
+		room.videoID = ""
 		v.Instance = ""
 		v.PlaybackError = ""
 		v.SourceStatus = "连接中"

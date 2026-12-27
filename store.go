@@ -12,7 +12,11 @@ import (
 )
 
 type room struct {
-	player *maPlayer
+	tvVersion   string
+	mvChoices   map[string]bool
+	videoID     string
+	videoOffset int64
+	player      *maPlayer
 	Record
 	code      string
 	codeUntil int64
@@ -30,6 +34,10 @@ type bucket struct {
 	reset int64
 }
 type hub struct {
+	admin      *adminState
+	mv         *mvCatalog
+	upgrading  bool
+	writing    int
 	lan        homeNetwork
 	enrollment setupFlow
 	library    *musicLibrary
@@ -147,7 +155,7 @@ func (h *hub) create(demo bool, now int64) (*room, string, error) {
 	if demo {
 		mode = demoMode
 	}
-	r := &room{Record: Record{ID: randomID(), State: State{Volume: 100, Version: 1, Mode: mode, Connected: true, Paused: true}}, changed: make(chan struct{}), lastTV: now, expires: now + 7*sessionLifetime.Milliseconds()}
+	r := &room{Record: Record{ID: randomID(), State: State{Volume: h.preferences().Volume, Version: 1, Mode: mode, Connected: true, Paused: true}}, changed: make(chan struct{}), lastTV: now, expires: now + 7*sessionLifetime.Milliseconds()}
 	if mode == libraryMode {
 		r.State.ProviderLabel = h.library.label
 		r.State.SourceStatus = "连接中"
@@ -175,6 +183,9 @@ func (h *hub) create(demo bool, now int64) (*room, string, error) {
 		return nil, "", err
 	}
 	h.rooms[r.ID] = r
+	if !demo {
+		h.admin.record("电视已注册 " + r.State.RoomName)
+	}
 	h.sessions[key] = access{r, true, r.expires}
 	return r, token, nil
 }

@@ -53,7 +53,11 @@ func tvPackage(bundled, dir string) (tvVersion, *os.File, error) {
 	if dir != "" {
 		v, err = readVersion(filepath.Join(dir, "StarMic-TV.json"))
 		if err == nil {
-			path = filepath.Join(dir, v.Hash+".apk")
+			// A manual server installation can also include a newer TV build.
+			baked, e := readVersion(strings.TrimSuffix(bundled, ".apk") + ".json")
+			if e != nil || baked.Code <= v.Code {
+				path = filepath.Join(dir, v.Hash+".apk")
+			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return v, nil, err
 		}

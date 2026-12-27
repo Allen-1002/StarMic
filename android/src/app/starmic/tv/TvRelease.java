@@ -64,6 +64,7 @@ final class TvRelease {
         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("X-StarMic-Version", Defaults.VERSION);
         c.setRequestProperty("Accept-Encoding","identity");
         c.setConnectTimeout(3500);
         c.setReadTimeout(6000);

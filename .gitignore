@@ -33,3 +33,9 @@ sync/
 release[0-9]*/
 StarMic-TV.json
 tv-upload.*/
+
+mv/
+*.mp4
+*.mov
+*.webm
+*.sig

@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const icons = {
+  film: '<rect x="2.5" y="4.5" rx="3" width="19" height="15"/><path d="M10 9v6l5-3z" fill="currentColor"/>',
   albums:
     '<path d="M7 3h10M5 7h14"/><rect x="3" y="11" width="18" height="10" rx="2"/><path d="m11 14 3 2-3 2Z"/>',
   heart:
@@ -564,7 +565,7 @@ function empty(el, msg, symbol = "note", again = false) {
   }
   el.replaceChildren(box);
 }
-function row(song, index, queued) {
+function row(song, index, queued, video = false) {
   const main = node("article", "row"),
     meta = node("div", "meta");
   const title = node("div", "title", song.title);
@@ -607,10 +608,24 @@ function row(song, index, queued) {
       );
       main.append(tag);
     }
-    const add = btn("点歌 " + song.title, "add");
-    add.dataset.add = song.id;
-    add.dataset.usable = song.playable === true ? "1" : "0";
-    main.append(add);
+    if (video && !song.playable) {
+      main.append(node("span", "tag missing", "暂无片源"));
+    }
+    function addButton(mv) {
+      const label = mv ? "点播 MV " : "点歌 ";
+      const add = btn(label + song.title, mv ? "film" : "add");
+      add.dataset.add = song.id;
+      add.dataset.usable = song.playable === true ? "1" : "0";
+      if (mv) {
+        add.dataset.mv = "true";
+        add.classList.add("mv-enqueue");
+        if (!video) add.classList.add("alternate");
+      }
+      main.append(add);
+    }
+    if (!video) addButton(false);
+    if (video || (state.mode === "library" && song.mvAvailable === true))
+      addButton(true);
   }
   return main;
 }
@@ -634,7 +649,8 @@ function updateAdds() {
         pending.has("add:" + el.dataset.add);
       if (el.disabled !== disabled) el.disabled = disabled;
       if (el.dataset.added !== String(added)) {
-        icon(el, added ? "check" : "add");
+        if (el.classList.contains("alternate")) el.hidden = added;
+        icon(el, added ? "check" : el.dataset.mv ? "film" : "add");
         el.dataset.added = String(added);
       }
     });
@@ -643,11 +659,28 @@ function paginated() {
   return state?.mode === "catalog" || state?.mode === "library";
 }
 let nextPage = 0;
+let mvSearch = false;
+function setSearchKind(mv) {
+  mvSearch = mv && state?.mode === "library";
+  $("songSearch").setAttribute("aria-pressed", String(!mvSearch));
+  $("mvSearch").setAttribute("aria-pressed", String(mvSearch));
+  $("query").placeholder = mvSearch ? "搜索 MV、歌手" : "搜索歌名、歌手";
+  $("query").setAttribute("aria-label", $("query").placeholder);
+}
+for (const button of [$("songSearch"), $("mvSearch")]) {
+  button.onclick = () => {
+    if ((button === $("mvSearch")) === mvSearch) return;
+    setSearchKind(button === $("mvSearch"));
+    $("results").replaceChildren();
+    void search();
+  };
+}
 $("more").onclick = () => search(nextPage);
 async function search(page = 0) {
   clearTimeout(searchTimer);
   searchAbort?.abort();
   const version = ++seq;
+  const video = mvSearch;
   const q = $("query").value.trim();
   $("more").hidden = true;
   $("clear").hidden = !$("query").value;
@@ -658,7 +691,11 @@ async function search(page = 0) {
     $("results").removeAttribute("aria-busy");
     $("resultsTitle").textContent =
       state.mode === "catalog" ? "QQ 音乐" : "在线曲库";
-    empty($("results"), "搜索歌曲", "search");
+    empty(
+      $("results"),
+      video ? "搜索 MV" : "搜索歌曲",
+      video ? "film" : "search",
+    );
     return;
   }
   if (!paged && state.mode !== "demo") {
@@ -670,15 +707,18 @@ async function search(page = 0) {
   $("results").setAttribute("aria-busy", "true");
   try {
     const data = await call(
-      "/api/search?q=" + encodeURIComponent(q) + (paged ? "&page=" + page : ""),
+      "/api/search?q=" +
+        encodeURIComponent(q) +
+        (paged ? "&page=" + page : "") +
+        (video ? "&kind=mv" : ""),
       null,
       local.signal,
     );
     if (version !== seq) return;
     if (!data.songs.length && page === 0)
-      empty($("results"), "未找到歌曲", "search");
+      empty($("results"), video ? "未找到 MV" : "未找到歌曲", "search");
     else {
-      const nodes = data.songs.map((song, i) => row(song, i, false));
+      const nodes = data.songs.map((song, i) => row(song, i, false, video));
       if (page === 0) $("results").replaceChildren(...nodes);
       else $("results").append(...nodes);
       nextPage = page + 1;
@@ -887,6 +927,7 @@ $("findBacking").onclick = () => {
     base = base.slice(0, part.index).trim();
   }
   changeTab("search");
+  setSearchKind(false);
   $("query").value =
     Array.from(base.replace(/\s*伴奏$/, "") || title)
       .slice(0, 77)
@@ -942,6 +983,8 @@ function render(d) {
     prev?.mode !== d.mode ||
     (library && prev?.providerLabel !== d.providerLabel);
   if (sourceChanged) {
+    $("searchKind").hidden = !library;
+    setSearchKind(false);
     collection.source(library && d.providerLabel?.trim() === "QQ 音乐");
     if ($("playlistTab").hidden && $("room").dataset.view === "playlists")
       changeTab("search");
@@ -999,6 +1042,16 @@ function render(d) {
     }
   }
   const live = d.connected && canQueue(d);
+  const videoToggle = $("toggleMV"),
+    canMV = library && current?.mvAvailable === true;
+  videoToggle.hidden = !canMV;
+  videoToggle.disabled = !canMV || !live;
+  const on = canMV && !!d.mv;
+  if (videoToggle.getAttribute("aria-pressed") !== String(on)) {
+    videoToggle.setAttribute("aria-pressed", String(on));
+    videoToggle.setAttribute("aria-label", on ? "关闭 MV" : "开启 MV");
+    videoToggle.title = on ? "关闭 MV" : "开启 MV";
+  }
   const duration = current?.durationMs || 0;
   const seekable = d.canSeek === true && duration > 0;
   seek.hidden = !seekable;
@@ -1105,6 +1158,7 @@ async function send(btn) {
   if (id) updateAdds();
   try {
     const payload = id ? { id } : { action: kind, entryId: entryId || "" };
+    if (id && btn.dataset.mv === "true") payload.mv = true;
     if (kind === "vocal") payload.vocal = state.vocal === false;
     await postCommand(payload);
   } finally {

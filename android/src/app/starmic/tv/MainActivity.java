@@ -15,6 +15,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 
 public final class MainActivity extends Activity implements RoomClient.Sink {
     private final TvUpdater updates = new TvUpdater(this);
@@ -22,6 +23,7 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
     private SharedPreferences prefs;
     private RoomClient client;
     private Stage stage;
+    private MovieLayer movie;
     private String server, ended = "";
     private long nextRenew;
     private boolean demo;
@@ -38,7 +40,12 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
         demo = prefs.getBoolean("demo", false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         stage = new Stage(this, this::action);
-        setContentView(stage);
+        FrameLayout layers = new FrameLayout(this);
+        movie = new MovieLayer(this,stage);
+        layers.addView(movie,new FrameLayout.LayoutParams(-1,-1));
+        layers.addView(stage,new FrameLayout.LayoutParams(-1,-1));
+        setContentView(layers);
+        stage.requestFocus();
     }
 
     @Override protected void onStart() {
@@ -63,7 +70,13 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
                 && (!stage.room.library || stage.room.outputReady || stage.room.canConnect || stage.room.canLogout);
     }
 
+    @Override protected void onDestroy() {
+        movie.destroy();
+        super.onDestroy();
+    }
+
     @Override protected void onStop() {
+        movie.stop();
         updates.stop();
         stopDiscovery();
         if (dialog != null) dialog.dismiss();
@@ -88,6 +101,7 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
     }
 
     private void connect(String token) {
+        movie.stop();
         updates.begin(server);
         stopDiscovery();
         if (client != null) client.close();
@@ -395,6 +409,7 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
         }
         if (stage.room != null && stage.room.playing != room.playing) stage.showPair = false;
         stage.room = room;
+        if (stage.online) movie.sync(client, room);
         if (!room.canLogout) stage.loggingOut = false;
         stage.demo = room.demo;
         stage.updateButtons();
@@ -405,6 +420,8 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
         if (!online && grant != null && dialog != null) dialog.dismiss();
         if (online && autoDiscovery) stopDiscovery();
         stage.online = online;
+        if (online) movie.sync(client,stage.room);
+        else movie.stop();
         stage.connection = message;
         updates.connection(online);
         stage.updateButtons();

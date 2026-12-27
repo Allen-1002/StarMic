@@ -10,6 +10,9 @@ final class RoomState {
     final boolean demo, library, canConnect, canLogout, outputReady, paused, vocal, backing, connected, playing;
     final String title, artist, entry, instance, next, sourceStatus, playbackError, providerLabel, roomName;
     final int count, volume;
+    final String mv;
+    final long mvOffsetMs;
+    final boolean mvAvailable;
     final boolean canReduce, hasPrevious, canSeek;
     final String[] lines;
     final long[] times;
@@ -35,6 +38,10 @@ final class RoomState {
         instance = state.optString("instance");
         JSONObject song = state.optJSONObject("current");
         playing = (library || demo) && song != null;
+        String clip = state.optString("mv","");
+        mv = playing && VideoPolicy.valid(clip) ? clip : "";
+        mvOffsetMs = state.optLong("mvOffsetMs",0);
+        mvAvailable = playing && song.optBoolean("mvAvailable");
         entry = playing ? song.getString("entryId") : "";
         base = playing ? Math.max(0, state.optLong("positionMs")) : 0;
         duration = playing ? Math.max(0, song.optLong("durationMs")) : 0;

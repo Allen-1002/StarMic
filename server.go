@@ -43,6 +43,12 @@ func readBody(w http.ResponseWriter, r *http.Request, obj any) bool {
 }
 func (h *hub) routes(files fs.FS, stage fs.FS, apk string) http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/admin/", h.adminAPI)
+	m.HandleFunc("POST /api/admin/", h.adminAPI)
+	m.HandleFunc("GET /api/tv/mv/{id}", h.authed)
+	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusTemporaryRedirect)
+	})
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]any{"name": "StarMic", "version": version, "qq": h.providerMode(), "requiresEnrollment": h.library != nil && !h.lan.local(r), "lanJoin": h.lan.local(r), "demo": h.demo, "apk": apk != ""})
 	})
@@ -121,6 +127,7 @@ func (h *hub) newTV(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "暂时无法创建歌房")
 		return
 	}
+	room.tvVersion = reportedVersion(r)
 	info := h.codeInfo(room, now)
 	info["token"] = token
 	info["state"] = room.snapshot(now)
@@ -200,7 +207,42 @@ func (h *hub) authed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.tv {
+		if v := reportedVersion(r); v != "" {
+			room.tvVersion = v
+		}
 		h.tvSeen(room, now)
+	}
+	if r.Method == http.MethodPost {
+		if h.upgrading {
+			h.mu.Unlock()
+			fail(w, 503, "服务正在更新")
+			return
+		}
+		h.writing++
+		defer func() { h.mu.Lock(); h.writing--; h.mu.Unlock() }()
+	}
+	if id := r.PathValue("id"); id != "" {
+		allowed := a.tv && room.State.MV == id && room.State.Current != nil && h.preferences().MVEnabled
+		h.mu.Unlock()
+		if !allowed {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := h.mv.open(id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		stat, err := f.Stat()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Cache-Control", "private, no-store")
+		http.ServeContent(w, r, "video.mp4", stat.ModTime(), f)
+		return
 	}
 	switch path {
 	case "/api/tv/connect":
@@ -371,7 +413,11 @@ func (h *hub) authed(w http.ResponseWriter, r *http.Request) {
 					fail(w, 409, errNoOutput.Error())
 					return
 				}
-				result, err = player.search(r.Context(), r.URL.Query().Get("q"), page)
+				if r.URL.Query().Get("kind") == "mv" {
+					result, err = player.searchMV(r.Context(), r.URL.Query().Get("q"), page)
+				} else {
+					result, err = player.search(r.Context(), r.URL.Query().Get("q"), page)
+				}
 			} else {
 				result, err = h.catalog.lookup(r.Context(), r.URL.Query().Get("q"), page)
 			}

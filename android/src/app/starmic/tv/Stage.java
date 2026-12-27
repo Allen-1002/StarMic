@@ -48,7 +48,10 @@ final class Stage extends View {
     private int downOn=-1;
     RoomState room;
     Bitmap qr;
-    boolean online, demo, showPair, demoEnabled = true, loggingOut;
+    boolean online, demo, showPair, demoEnabled = true, loggingOut, videoVisible;
+    private final Shader videoShade = new LinearGradient(0,0,0,1080,
+            new int[]{0xdc080917,0x8f090a19,0x100a0b15,0x160a0b15,0x90070615,0xea080916},
+            new float[]{0,.15f,.33f,.44f,.7f,1},Shader.TileMode.CLAMP);
     String connection = "", code = "", error = "", audioStatus = "";
     long errorUntil;
 
@@ -117,6 +120,7 @@ final class Stage extends View {
             if (room.backing) add("vocal",room.vocal ? "切换伴奏":"切换原唱");
             else if (room.canReduce) add("vocal",room.vocal ? "消人声":"切回原唱");
             add("restart", "重唱");
+            if (room.mvAvailable) add("mv", room.mv.isEmpty() ? "打开 MV" : "关闭 MV");
             if (room.canConnect) add("grant", "连接 QQ 音乐");
             add("pair", "扫码点歌");
         }
@@ -340,6 +344,14 @@ final class Stage extends View {
         long pos=room.position();
         String variant=room.canReduce ? (room.vocal ? "原唱" : "消人声") :
                 room.backing ? (room.vocal ? "原唱" : "伴奏") : "";
+        if (videoVisible) {
+            text(c,room.title,99,218,46,WHITE,BOLD,LEFT,900);
+            String subtitle=variant.isEmpty() ? room.artist : room.artist+"  ·  "+variant;
+            text(c,subtitle,100,267,32,0xffeeeef4,REGULAR,LEFT,930);
+            if (!room.next.isEmpty()) text(c,"下一首  "+room.next,1819,211,33,WHITE,REGULAR,RIGHT,680);
+            movieLyrics(c,Timeline.line(room.times,pos),pos);
+            return;
+        }
         text(c,room.title,99,254,58,WHITE,BOLD,LEFT,925);
         float artistStart = 100;
         if (!variant.isEmpty()) {
@@ -372,6 +384,26 @@ final class Stage extends View {
         activeLine.draw(c,pos,572+lift,entered);
         if (index+1<room.lines.length) text(c,room.lines[index+1],960,729+lift,65,
                 ((int)(110+entered*126)<<24)|0x00dbd9ee,BOLD,CENTER,1570);
+    }
+
+    private void movieLyrics(Canvas c,int index,long pos) {
+        if (room.lines.length==0) return;
+        float controls=visibility.opacity(SystemClock.elapsedRealtime());
+        float base=854-192*controls;
+        if (index>=0) {
+            if (activeLine==null || !activeLine.matches(room,index))
+                activeLine=new KaraokeLine(room,index,BOLD);
+            long span=room.lineEnd(index)-room.times[index];
+            float transition=span>0 ? Math.min(260f,span/3f) : 260f;
+            float entered=ControlVisibility.ease(Math.min(1f,(pos-room.times[index])/transition));
+            c.save();
+            float baseline=base+14*(1-entered);
+            c.scale(.79f,.79f,960,baseline);
+            activeLine.draw(c,pos,baseline,entered,true);
+            c.restore();
+        }
+        if (index+1<room.lines.length) text(c,room.lines[index+1],960,base+123,53,
+                0xffe5e4ee,BOLD,CENTER,1560);
     }
 
     private void progress(Canvas c) {
@@ -409,11 +441,13 @@ final class Stage extends View {
         factor=Math.min(getWidth()/1920f,getHeight()/1080f);
         offsetX=(getWidth()-1920*factor)/2;
         offsetY=(getHeight()-1080*factor)/2;
-        c.drawColor(0xff0e0f1d);
-        c.save(); c.translate(offsetX,offsetY);c.scale(factor,factor);
-        backdrop(c);
-        header(c);
         boolean singing=online && room!=null && room.playing && !showPair;
+        boolean movie=videoVisible && singing;
+        if (!movie) c.drawColor(0xff0e0f1d);
+        c.save(); c.translate(offsetX,offsetY);c.scale(factor,factor);
+        if (movie) c.drawRect(0,0,1920,1080,gradient(videoShade));
+        else backdrop(c);
+        header(c);
         if (!singing) pairing(c); else playback(c);
         float opacity=visibility.opacity(SystemClock.elapsedRealtime());
         if (opacity>0) {

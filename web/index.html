@@ -132,7 +132,17 @@
                 搜索
               </button>
             </form>
-            <h2 id="resultsTitle">在线曲库</h2>
+            <div id="searchHeading">
+              <h2 id="resultsTitle">在线曲库</h2>
+              <div id="searchKind" role="group" aria-label="搜索类型" hidden>
+                <button id="songSearch" type="button" aria-pressed="true">
+                  歌曲
+                </button>
+                <button id="mvSearch" type="button" aria-pressed="false">
+                  <span data-icon="film"></span>MV
+                </button>
+              </div>
+            </div>
             <div id="results" class="list"></div>
             <button id="more" type="button" hidden>加载更多</button>
           </div>
@@ -194,7 +204,20 @@
         <section class="player" aria-label="遥控">
           <div class="player-art" id="art"></div>
           <div class="song-head">
-            <h2 id="currentTitle">等待点歌</h2>
+            <div class="playing-title">
+              <h2 id="currentTitle">等待点歌</h2>
+              <button
+                id="toggleMV"
+                type="button"
+                data-action="mv"
+                aria-label="开启 MV"
+                aria-pressed="false"
+                hidden
+                disabled
+              >
+                <span data-icon="film"></span>MV
+              </button>
+            </div>
             <div id="currentArtist"></div>
           </div>
           <div id="lyrics" hidden>

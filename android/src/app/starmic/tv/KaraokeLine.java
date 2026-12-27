@@ -70,6 +70,10 @@ final class KaraokeLine {
     }
 
     void draw(Canvas c, long position, float baseline, float entrance) {
+        draw(c,position,baseline,entrance,false);
+    }
+
+    void draw(Canvas c, long position, float baseline, float entrance, boolean video) {
         if (line.isEmpty() || timing==null) return;
         float edge=timing.sweep(position,widths);
         boolean wrapped=split<line.length();
@@ -77,12 +81,12 @@ final class KaraokeLine {
         c.save();
         c.translate(960,baseline);
         c.scale(zoom,zoom);
-        row(c,0,split,wrapped ? -65f : 0,edge);
-        if (wrapped) row(c,split,line.length(),56f,edge);
+        row(c,0,split,wrapped ? -65f : 0,edge,video);
+        if (wrapped) row(c,split,line.length(),56f,edge,video);
         c.restore();
     }
 
-    private void row(Canvas c,int from,int to,float baseline,float edge) {
+    private void row(Canvas c,int from,int to,float baseline,float edge,boolean video) {
         // Always paint the complete run. Clipping a second pass preserves
         // shaping, kerning, combining marks and CJK glyphs at the moving edge.
         float advance=widths[to]-widths[from];
@@ -91,8 +95,16 @@ final class KaraokeLine {
         float left=-width/2;
         c.save();
         c.translate(left,baseline);
-        ink.setColor(UPCOMING);
         ink.setShader(null);
+        if (video) {
+            ink.setColor(0xaa0a0913);
+            ink.setStrokeJoin(Paint.Join.ROUND);
+            ink.setStyle(Paint.Style.STROKE);
+            ink.setStrokeWidth(7);
+            c.drawText(line,from,to,0,0,ink);
+            ink.setStyle(Paint.Style.FILL);
+        }
+        ink.setColor(UPCOMING);
         c.drawText(line,from,to,0,0,ink);
         float fraction=(edge-widths[from])/advance;
         if (fraction>0) {

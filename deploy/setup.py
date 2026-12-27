@@ -23,6 +23,12 @@ def request(path,data=None,token=None):
   raise RuntimeError("Music Assistant %s %s" %(path,e.code)) from None
 def rpc(token,cmd,**args):return request("/api",{"command":cmd,"args":args,"message_id":secrets.token_hex(12)},token)
 if __name__=="__main__":
+ admin_file=Path("secrets/admin_password")
+ if not admin_file.exists():
+  private(admin_file,secrets.token_urlsafe(24))
+  print("Admin password created in secrets/admin_password")
+ if sys.argv[1:]==["--admin-only"]:
+  sys.exit(0)
  info=request('/info')
  assert info['server_version']=='2.11.2'
  print("linked MA",info['server_version'])

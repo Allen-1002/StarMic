@@ -40,7 +40,7 @@ services:
       - ./sync:/sync
   starmic:
     build: .
-    image: starmic:0.6.0-preview.1
+    image: starmic:0.7.0
     container_name: starmic
     depends_on: [library]
     restart: unless-stopped
@@ -49,7 +49,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 96
-    mem_limit: 160m
+    mem_limit: 256m
     # 只在家庭网卡上发送发现广播，HTTP 仅绑定指定的 NAS 地址。
     network_mode: host
     environment:
@@ -61,6 +61,10 @@ services:
       STARMIC_MA_PROVIDER: "qqmusic"
       STARMIC_MA_TOKEN_FILE: "/run/secrets/library_token"
       STARMIC_TV_PIN_FILE: "/run/secrets/tv_pin"
+      STARMIC_ADMIN_PASSWORD_FILE: "/run/secrets/admin_password"
+      STARMIC_MV_DIR: "/mv"
+      STARMIC_SUPERVISE: "1"
+      STARMIC_RELEASE_DIR: "/data/releases"
       STARMIC_UPDATE_DIR: "/updates"
       STARMIC_SYNC_SOCKET: "/sync/playlist.sock"
       STARMIC_DEMO: "0"
@@ -69,7 +73,8 @@ services:
       - ./data:/data
       - ./secrets:/run/secrets:ro
       - ./sync:/sync:ro
-      - ./updates:/updates:ro
+      - ./updates:/updates
+      - ./mv:/mv:ro
     logging:
       driver: json-file
       options:
