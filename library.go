@@ -43,6 +43,7 @@ type musicLibrary struct {
 	domain    string
 	label     string
 	transport *http.Client
+	lyrics    *lyricSources
 }
 
 func readCredential(file string) (string, error) {
@@ -86,7 +87,19 @@ func libraryConfig() (*musicLibrary, error) {
 	if domain == "qqmusic" {
 		label = "QQ 音乐"
 	}
-	return &musicLibrary{root, token, digest(pin), domain, label, &http.Client{Timeout: 9 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	m := &musicLibrary{baseURL: root, token: token, pinHash: digest(pin), domain: domain, label: label,
+		transport: &http.Client{Timeout: 9 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
+	if domain == "qqmusic" {
+		switch mode := env("STARMIC_LYRICS", "qqmusic"); mode {
+		case "library":
+		case "qqmusic", "qqmusic+lrclib":
+			m.lyrics = newLyricSources()
+			m.lyrics.lrclib = mode == "qqmusic+lrclib"
+		default:
+			return nil, errors.New("invalid STARMIC_LYRICS")
+		}
+	}
+	return m, nil
 }
 func (m *musicLibrary) allowPIN(pin string) bool {
 	return subtle.ConstantTimeCompare([]byte(digest(pin)), []byte(m.pinHash)) == 1
@@ -148,10 +161,14 @@ type maTrack struct {
 	Type     string  `json:"media_type"`
 	Duration float64 `json:"duration"`
 	Playable bool    `json:"is_playable"`
-	Artists  []struct {
+	Album    struct {
+		Name string `json:"name"`
+	} `json:"album"`
+	Artists []struct {
 		Name string `json:"name"`
 	} `json:"artists"`
 	Links []struct {
+		ItemID    string `json:"item_id"`
 		Domain    string `json:"provider_domain"`
 		Instance  string `json:"provider_instance"`
 		Available bool   `json:"available"`
@@ -226,6 +243,7 @@ type maPlayer struct {
 	items       []maItem
 	locked      int
 	lyricsID    string
+	stopLyrics  context.CancelFunc
 	searchMu    sync.Mutex
 	tickets     map[string]ticket
 	playlists   map[string]listTicket
@@ -341,6 +359,8 @@ func parseLines(raw string) []Line {
 	if s := offsetTag.FindStringSubmatch(raw); len(s) == 2 {
 		shift, _ = strconv.ParseInt(s[1], 10, 32)
 	}
+	raw = strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	raw = strings.TrimPrefix(raw, "\ufeff")
 	for _, line := range strings.Split(raw, "\n") {
 		times := stamp.FindAllStringSubmatch(line, 8)
 		if len(times) == 0 {
@@ -356,9 +376,6 @@ func parseLines(raw string) []Line {
 			ms, _ := strconv.Atoi((x[3] + "000")[:3])
 			at := max(0, int64((m*60+s)*1000+ms)-shift)
 			out = append(out, enhancedLine(at, v, shift))
-			if len(out) >= 500 {
-				break
-			}
 			if len(out) >= 500 {
 				break
 			}
@@ -382,34 +399,70 @@ func trackLyrics(t *maTrack) []Line {
 		if qrc := qrcLines(t.Metadata.Sync); len(qrc) > 0 {
 			return qrc
 		}
-		if len(lines) == 0 {
-			return parseLines(t.Metadata.Text)
-		}
-		if strings.Contains(t.Metadata.Text, "<") {
-			if enriched := parseLines(t.Metadata.Text); hasWords(enriched) {
-				return enriched
+		if !usableLyrics(lines) || strings.Contains(t.Metadata.Text, "<") {
+			plain := parseLines(t.Metadata.Text)
+			if len(lines) == 0 || (usableLyrics(plain) && (!usableLyrics(lines) || hasWords(plain))) {
+				return plain
 			}
 		}
 	}
 	return lines
 }
-func (p *maPlayer) getLyrics(id, uri string) {
-	ctx, cancel := context.WithTimeout(p.ctx, 7*time.Second)
-	defer cancel()
-	// Only the current recording's attached text. No third-party lookup,
-	// synthetic timings, alternative titles, or persistent lyrics cache.
-	var t maTrack
-	if p.m.call(ctx, "music/item_by_uri", map[string]any{"uri": uri, "allow_update_metadata": false}, &t) != nil || t.URI != uri {
-		return
+
+// A library item and a provider item can name the same recording with
+// different URIs. Only a shared QQ identifier can bridge those two records.
+func (m *musicLibrary) sameRecording(a, b *maTrack) bool {
+	if !m.accepts(b) {
+		return false
 	}
-	lines := trackLyrics(&t)
+	if a.URI == b.URI {
+		return true
+	}
+	if m.domain != "qqmusic" {
+		return false
+	}
+	mid := qqMID(a)
+	return mid != "" && mid == qqMID(b)
+}
+func (p *maPlayer) resolveLyrics(ctx context.Context, track *maTrack) []Line {
+	var detail maTrack
+	itemCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	err := p.m.call(itemCtx, "music/item_by_uri", map[string]any{"uri": track.URI, "allow_update_metadata": false}, &detail)
+	stop()
+	if ctx.Err() != nil || err == errPermission || err == errReconnect {
+		return nil
+	}
+	var partial []Line
+	// A mismatching detail must never supply the lyrics or redirect the lookup.
+	// The original verified queue item can still identify its own recording.
+	if err == nil && p.m.sameRecording(track, &detail) {
+		partial = trackLyrics(&detail)
+		if usableLyrics(partial) {
+			return partial
+		}
+		if qqMID(track) == "" && qqMID(&detail) != "" {
+			track = &detail
+		}
+	}
+	if p.m.domain == "qqmusic" && p.m.lyrics != nil && p.m.accepts(track) {
+		if lines := p.m.lyrics.lookup(ctx, track); usableLyrics(lines) {
+			return lines
+		}
+	}
+	return partial
+}
+func (p *maPlayer) getLyrics(ctx context.Context, id string, track *maTrack) {
+	lines := p.resolveLyrics(ctx, track)
 	if len(lines) == 0 {
 		return
 	}
 	p.h.mu.Lock()
 	defer p.h.mu.Unlock()
 	s := p.room.State
-	if p.room.player != p || s.Current == nil || s.Current.EntryID != id || len(s.Lyrics) > 0 {
+	if ctx.Err() != nil || p.room.player != p || !s.OutputReady || s.Current == nil || s.Current.EntryID != id {
+		return
+	}
+	if usableLyrics(s.Lyrics) || (!usableLyrics(lines) && len(lines) <= len(s.Lyrics)) {
 		return
 	}
 	cur := *s.Current
@@ -541,8 +594,8 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 		}
 		// Check MA's own current entry too. A natural transition may have happened
 		// since the last update was shown to the remote.
-		var q maQueue
-		if err := p.m.call(ctx, "player_queues/get", args, &q); err != nil {
+		q, err := p.loadQueue(ctx)
+		if err != nil {
 			return State{}, err
 		}
 		if q.Current == nil || q.Current.Entry != a.EntryID {
@@ -550,6 +603,19 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 		}
 		cmd = map[string]string{"pause": "pause", "resume": "play", "next": "next"}[a.Action]
 		switch a.Action {
+		case "resume":
+			if q.Status == "idle" {
+				// The stream no longer exists. Restart the selected entry at
+				// its parked position, without replacing the rest of the queue.
+				cmd = "play_index"
+				args["index"] = a.EntryID
+				args["seek_position"] = max(0, s.Position/1000)
+			}
+		case "next":
+			if q.Status == "idle" && q.Index != nil && *q.Index+1 < q.Items {
+				cmd = "play_index"
+				args["index"] = *q.Index + 1
+			}
 		case "previous":
 			if q.Index == nil || *q.Index < 1 {
 				return State{}, errors.New("已经是第一首")
@@ -564,8 +630,15 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 			if !s.CanSeek || a.Position == nil || *a.Position < 0 || *a.Position > s.Current.Duration {
 				return State{}, errors.New("进度无效")
 			}
-			cmd = "seek"
-			args["position"] = min(*a.Position/1000, (s.Current.Duration-1)/1000)
+			pos := min(*a.Position/1000, (s.Current.Duration-1)/1000)
+			if q.Status == "idle" {
+				cmd = "play_index"
+				args["index"] = a.EntryID
+				args["seek_position"] = pos
+			} else {
+				cmd = "seek"
+				args["position"] = pos
+			}
 		}
 		if cmd == "next" && len(s.Queue) == 0 && ((q.Index != nil && *q.Index+1 >= q.Items) || (q.Index == nil && q.Next == nil)) {
 			cmd = "clear"

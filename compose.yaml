@@ -57,6 +57,7 @@ services:
       STARMIC_LAN_CIDR: "${STARMIC_LAN_CIDR:-}"
       STARMIC_ORIGIN: "http://${STARMIC_HOST:?Set STARMIC_HOST}:9321"
       STARMIC_MA_URL: "http://127.0.0.1:19325"
+      STARMIC_LYRICS: "${STARMIC_LYRICS:-qqmusic}"
       STARMIC_MA_PROVIDER: "qqmusic"
       STARMIC_MA_TOKEN_FILE: "/run/secrets/library_token"
       STARMIC_TV_PIN_FILE: "/run/secrets/tv_pin"

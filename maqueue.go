@@ -14,6 +14,8 @@ type maItem struct {
 	Media     *maTrack `json:"media_item"`
 }
 type maQueue struct {
+	Ended   bool    `json:"ended"`
+	Resume  float64 `json:"resume_pos"`
 	Locked  *int    `json:"last_locked_index"`
 	ID      string  `json:"queue_id"`
 	Status  string  `json:"state"`
@@ -23,6 +25,33 @@ type maQueue struct {
 	Next    *maItem `json:"next_item"`
 	Elapsed float64 `json:"elapsed_time"`
 	Updated float64 `json:"elapsed_time_last_updated"`
+}
+
+// A timeout stops the audio stream, not the queue. MA can leave the last
+// item selected even after natural completion, so check ended independently.
+func (p *maPlayer) loadQueue(ctx context.Context) (maQueue, error) {
+	var q maQueue
+	if err := p.m.call(ctx, "player_queues/get", map[string]any{"queue_id": p.queueID}, &q); err != nil {
+		return q, err
+	}
+	if q.ID != "" && q.ID != p.queueID {
+		return q, errNoOutput
+	}
+	if q.Ended || q.Items == 0 {
+		q.Current = nil
+	} else if q.Current == nil && q.Index != nil && *q.Index >= 0 && *q.Index < q.Items {
+		// Some stopped outputs only retain the current index. Resolve it
+		// against the live queue, never against an earlier song list.
+		var row []maItem
+		if err := p.m.call(ctx, "player_queues/items", map[string]any{"queue_id": p.queueID, "offset": *q.Index, "limit": 1}, &row); err != nil {
+			return q, err
+		}
+		if len(row) == 0 || row[0].Entry == "" {
+			return q, errStale
+		}
+		q.Current = &row[0]
+	}
+	return q, nil
 }
 
 func asSong(i *maItem) Song {
@@ -48,9 +77,8 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	if err := p.currentSource(ctx); err != nil {
 		return err
 	}
-	args := map[string]any{"queue_id": p.queueID}
-	var q maQueue
-	if err := p.m.call(ctx, "player_queues/get", args, &q); err != nil {
+	q, err := p.loadQueue(ctx)
+	if err != nil {
 		return err
 	}
 	if q.ID != p.queueID {
@@ -59,7 +87,7 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	id := ""
 	var cur *Song
 	var lines []Line
-	if q.Current != nil && q.Status != "idle" && q.Items > 0 {
+	if q.Current != nil {
 		if !p.m.accepts(q.Current.Media) {
 			return errUnavailable
 		}
@@ -111,6 +139,9 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	}
 	now := time.Now().UnixMilli()
 	pos := int64(q.Elapsed * 1000)
+	if paused && pos == 0 && q.Resume > 0 {
+		pos = int64(q.Resume * 1000)
+	}
 	// A stale timestamp (e.g. NAS time reset) must not leap a whole track.
 	if !paused && q.Updated > 0 {
 		if d := now - int64(q.Updated*1000); d >= 0 && d < 30000 {
@@ -129,7 +160,10 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 		return context.Canceled
 	}
 	prev := p.room.State
-	if id != "" && prev.Instance == id && len(prev.Lyrics) > 0 && (len(lines) == 0 || (hasWords(prev.Lyrics) && !hasWords(lines))) {
+	if q.Status == "idle" && cur != nil && prev.Paused && prev.Instance == id && prev.Position > 0 && q.Elapsed == 0 {
+		pos = prev.Position
+	}
+	if id != "" && prev.Instance == id && len(prev.Lyrics) > 0 && (!usableLyrics(lines) || (hasWords(prev.Lyrics) && !hasWords(lines))) {
 		lines = prev.Lyrics
 	}
 	if cur != nil && len(lines) > 0 {
@@ -158,9 +192,19 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 		p.publish(fresh, now)
 	}
 	if id != p.lyricsID {
+		if p.stopLyrics != nil {
+			p.stopLyrics()
+			p.stopLyrics = nil
+		}
 		p.lyricsID = id
-		if id != "" && len(lines) == 0 {
-			go p.getLyrics(id, q.Current.Media.URI)
+		if id != "" && !usableLyrics(lines) {
+			lookup, cancel := context.WithTimeout(p.ctx, 22*time.Second)
+			p.stopLyrics = cancel
+			track := *q.Current.Media
+			if track.Duration <= 0 {
+				track.Duration = q.Current.Duration
+			}
+			go func() { defer cancel(); p.getLyrics(lookup, id, &track) }()
 		}
 	}
 	return nil

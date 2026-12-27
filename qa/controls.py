@@ -65,6 +65,43 @@ until(lambda:state()['outputReady'])
 assert state()['volume']==100
 songs=call('search?q=Calibration',token)['songs']
 assert sorted(x["title"] for x in songs)==['Calibration 1','Calibration 2','Calibration 3']
+# Optional full timeout regression against MA's default 30s pause timeout.
+if os.environ.get('STARMIC_LONG_PAUSE') == '1':
+    for s in songs[:2]:
+        call('queue',token,dict(id=s['id'],requestId=uuid.uuid4().hex))
+    until(lambda:len(state()['queue'])==1)
+    act('seek',positionMs=13000)
+    until(lambda:state()['positionMs']>=12000)
+    time.sleep(1)
+    act('pause')
+    until(lambda:state()['paused'])
+    parked=state()
+    for _ in range(8):
+        # Real televisions also poll state while no audio is flowing.
+        call('state',tv['token'])
+        time.sleep(5)
+    after=state()
+    assert after['paused'] and after['current']==parked['current']
+    assert after['queue']==parked['queue']
+    assert abs(after['positionMs']-parked['positionMs'])<1500
+    call('queue',token,dict(id=songs[2]['id'],requestId=uuid.uuid4().hex))
+    until(lambda:len(state()['queue'])==2)
+    assert state()['paused']
+    act('resume')
+    until(lambda:not state()['paused'] and state()['positionMs']>=12000)
+    assert state()['current']['entryId']==parked['current']['entryId']
+    assert [s['id'] for s in state()['queue']]==[s['id'] for s in songs[1:]]
+    assert level()[0]>0
+    print('Timeout, append and resume passed')
+    for remaining in (1,0):
+        act('next')
+        until(lambda:state()['current'] and len(state()['queue'])==remaining)
+    time.sleep(2)
+    act('seek',positionMs=44000)
+    until(lambda:not state()['current'],14)
+    assert not state()['queue']
+    print('Natural end passed')
+    raise SystemExit(0)
 for s in songs:
     call('queue',token,dict(id=s['id'],requestId=uuid.uuid4().hex))
 until(lambda:len(state()['queue'])==2)
