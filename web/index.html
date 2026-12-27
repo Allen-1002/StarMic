@@ -218,7 +218,18 @@
                 <span data-icon="film"></span>MV
               </button>
             </div>
-            <div id="currentArtist"></div>
+            <div class="artist-line">
+              <div id="currentArtist"></div>
+              <button
+                id="lyricSync"
+                type="button"
+                aria-controls="lyricDialog"
+                aria-haspopup="dialog"
+                hidden
+              >
+                <span data-icon="timing"></span>歌词同步
+              </button>
+            </div>
           </div>
           <div id="lyrics" hidden>
             <div id="line"></div>
@@ -327,6 +338,30 @@
       </section>
     </main>
     <div id="toast" role="status" hidden></div>
+    <dialog id="lyricDialog" aria-labelledby="lyricHeading">
+      <div class="lyric-heading">
+        <h2 id="lyricHeading"><span data-icon="timing"></span>歌词同步</h2>
+        <button
+          type="button"
+          id="lyricClose"
+          class="icon"
+          aria-label="关闭"
+          data-icon="close"
+        ></button>
+      </div>
+      <div id="lyricPreview"></div>
+      <output id="lyricValue" aria-live="polite">0.0 秒</output>
+      <div class="lyric-options">
+        <button id="lyricEarlier" type="button" title="提前 0.1 秒">
+          <span data-icon="earlier"></span>提前
+        </button>
+        <button id="lyricReset" type="button" title="重置歌词同步">重置</button>
+        <button id="lyricLater" type="button" title="延后 0.1 秒">
+          延后<span data-icon="arrow"></span>
+        </button>
+      </div>
+      <div id="lyricError" role="alert" hidden></div>
+    </dialog>
     <dialog id="inviteDialog" aria-labelledby="inviteTitle">
       <div class="qr-head">
         <h2 id="inviteTitle">扫码点歌</h2>

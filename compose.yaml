@@ -38,9 +38,28 @@ services:
       - ./playlist_sync.py:/playlist_sync.py:ro
       - ./private/owner-password:/run/owner-password:ro
       - ./sync:/sync
+  word-timing:
+    image: starmic-library:2.11.2
+    pull_policy: never
+    container_name: starmic-word-timing
+    entrypoint: ["/app/venv/bin/python", "-IB", "/word_timing.py"]
+    restart: unless-stopped
+    user: "${STARMIC_UID:?Set STARMIC_UID}:${STARMIC_GID:?Set STARMIC_GID}"
+    working_dir: /tmp
+    environment:
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=16m"]
+    volumes:
+      - ./word_timing.py:/word_timing.py:ro
+      - ./sync/words:/words
   starmic:
     build: .
-    image: starmic:0.7.1
+    image: starmic:0.7.2
     container_name: starmic
     depends_on: [library]
     restart: unless-stopped

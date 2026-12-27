@@ -1,6 +1,9 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const icons = {
+  timing:
+    '<circle cx="12" cy="13" r="8.5"/><path d="M9 2h6m-3 7v4l3 2m4-8 2-2"/>',
+  earlier: '<path d="M20 12H4m7-7-7 7 7 7"/>',
   film: '<rect x="2.5" y="4.5" rx="3" width="19" height="15"/><path d="M10 9v6l5-3z" fill="currentColor"/>',
   albums:
     '<path d="M7 3h10M5 7h14"/><rect x="3" y="11" width="18" height="10" rx="2"/><path d="m11 14 3 2-3 2Z"/>',
@@ -386,6 +389,7 @@ function resetRoom() {
   setToken("");
   state = null;
   collection.reset();
+  resetLyricSync();
   resetSliders();
   queueKey = currentKey = "";
   activeLine = -2;
@@ -934,6 +938,88 @@ $("findBacking").onclick = () => {
       .join("") + " 伴奏";
   void search();
 };
+// Only the server shifts line times. The remote previews those same lines and
+// serializes absolute offsets so repeated taps survive delayed HTTP replies.
+const lyricDialog = $("lyricDialog");
+let lyricEdit = null,
+  lyricTarget = "";
+function resetLyricSync() {
+  lyricEdit = null;
+  lyricTarget = "";
+  if (lyricDialog.open) lyricDialog.close();
+  $("lyricSync").hidden = true;
+  $("lyricPreview").textContent = "";
+  $("lyricError").hidden = true;
+}
+function desiredOffset() {
+  return lyricEdit?.value ?? state?.lyricOffsetMs ?? 0;
+}
+function lyricControls() {
+  const valid =
+    state?.mode === "library" && state.current?.entryId && state.lyrics?.length;
+  if (lyricTarget && (!valid || lyricTarget !== identity())) resetLyricSync();
+  if (!valid) return;
+  lyricTarget = identity();
+  const enabled = canQueue();
+  if (!enabled) lyricEdit = null;
+  const offset = desiredOffset();
+  const value =
+    (offset > 0 ? "提前 " : offset < 0 ? "延后 " : "") +
+    (Math.abs(offset) / 1000).toFixed(1) +
+    " 秒";
+  const opener = $("lyricSync");
+  opener.hidden = false;
+  opener.disabled = !enabled;
+  opener.classList.toggle("adjusted", offset !== 0);
+  opener.title = "歌词同步 · " + value;
+  if ($("lyricValue").textContent !== value)
+    $("lyricValue").textContent = value;
+  $("lyricEarlier").disabled = !enabled || offset >= 3000;
+  $("lyricLater").disabled = !enabled || offset <= -3000;
+  $("lyricReset").disabled = !enabled || offset === 0;
+}
+async function sendLyricOffset(edit) {
+  while (lyricEdit === edit && lyricTarget === identity() && canQueue()) {
+    const sent = edit.value;
+    const ok = await postCommand({
+      action: "lyricOffset",
+      lyricOffsetMs: sent,
+      entryId: edit.entryId,
+    });
+    if (lyricEdit !== edit) return;
+    if (edit.value !== sent) continue;
+    lyricEdit = null;
+    if (!ok && lyricDialog.open) {
+      $("lyricError").textContent = "调整失败，请重试";
+      $("lyricError").hidden = false;
+    }
+    lyricControls();
+  }
+}
+function adjustLyrics(delta) {
+  if (!lyricDialog.open || lyricTarget !== identity() || !canQueue()) return;
+  const value =
+    delta === 0 ? 0 : Math.max(-3000, Math.min(3000, desiredOffset() + delta));
+  if (value === desiredOffset()) return;
+  $("lyricError").hidden = true;
+  if (lyricEdit) lyricEdit.value = value;
+  else {
+    lyricEdit = { value, entryId: state.current.entryId };
+    void sendLyricOffset(lyricEdit);
+  }
+  lyricControls();
+}
+$("lyricSync").onclick = () => {
+  if (!lyricTarget || !canQueue()) return;
+  $("lyricError").hidden = true;
+  $("lyricPreview").textContent =
+    $("line").textContent || $("nextLine").textContent;
+  lyricDialog.showModal();
+};
+$("lyricClose").onclick = () => lyricDialog.close();
+$("lyricEarlier").onclick = () => adjustLyrics(100);
+$("lyricLater").onclick = () => adjustLyrics(-100);
+$("lyricReset").onclick = () => adjustLyrics(0);
 function clock() {
   if (!state?.current || document.hidden || $("timebar").hidden) return;
   const stopped =
@@ -955,6 +1041,9 @@ function clock() {
   activeLine = i;
   $("line").textContent = lyrics[i]?.text || "";
   $("nextLine").textContent = lyrics[i + 1]?.text || "";
+  if (lyricDialog.open)
+    $("lyricPreview").textContent =
+      $("line").textContent || $("nextLine").textContent;
 }
 setInterval(clock, 250);
 function render(d) {
@@ -1041,6 +1130,7 @@ function render(d) {
       $("miniArt").append(cover(current));
     }
   }
+  lyricControls();
   const live = d.connected && canQueue(d);
   const videoToggle = $("toggleMV"),
     canMV = library && current?.mvAvailable === true;
@@ -1131,6 +1221,7 @@ async function postCommand(payload) {
     else if (payload.action === "remove") notice("已移除");
     else if (payload.action === "addMany") notice("已加入待唱列表");
     else if (payload.action === "move") notice("已调整顺序");
+    return true;
   } catch (e) {
     if (before === epoch) {
       notice(e.message);

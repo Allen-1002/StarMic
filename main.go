@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.7.1"
+const version = "0.7.2"
 
 //go:embed web/* stage/*
 var ui embed.FS

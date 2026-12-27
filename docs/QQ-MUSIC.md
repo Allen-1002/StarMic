@@ -39,7 +39,9 @@
 
 [QQ 音乐组件](https://github.com/music-assistant/server/blob/2.11.2/music_assistant/providers/qqmusic/__init__.py#L543-L578)同步账号创建与收藏的歌单，目录按唯一实例过滤。星麦每次打开歌单页读取当前目录，列表刷新按钮只请求这个来源的歌单同步。资料库[默认每 12 小时执行](https://github.com/music-assistant/server/blob/2.11.2/music_assistant/models/music_provider.py#L1595-L1602)。详情刷新使用[曲目接口的 force_refresh 参数](https://github.com/music-assistant/server/blob/2.11.2/music_assistant/controllers/music/media/playlists.py#L249-L309)。仍可能受来源缓存、账号权限或网络影响。
 
-逐字时间仅取自当前授权资料库已提供的增强 LRC 或带时间的纯文本 QRC。组件优先给出普通 LRC，电视在这类歌曲上按相邻行的时间间隔逐字扫亮，演唱快慢与停顿可能不匹配。缺少同步歌词时不显示虚构时间。
+原组件优先给出普通 LRC。0.7.2 支持在已有逐行时间时继续用同一录音的 MID 查询逐字时间。播放开始时先显示可用的逐行歌词，补查成功后再更新当前条目。超时、没有字级时间或换歌时不强行分配每个字的时长。
+
+逐字辅助服务使用资料库自带的 QQ 音乐 SDK 的 get_lyric 接口请求 QRC 时标。只接受经资料库确认的本曲标识，不以相似歌名替换字级时钟。服务端保留原始停顿和延音，把无时长的连写字符附在相邻时间片段上。旧版电视若缺少字级时标会自行按字数估算，因此服务端将只有行时间的整行作为单一瞬时高亮片段发送。显示偏移仅在输出快照时应用一次。
 
 
 ## 歌词来源

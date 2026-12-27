@@ -71,12 +71,14 @@ func (h *hub) playToTV(w http.ResponseWriter, r *http.Request, room *room, expir
 		old.cancel()
 	}
 	room.player = p
+	now := time.Now().UnixMilli()
 	v := room.State
+	v.Position = room.position(now)
 	v.ProviderLabel = p.m.label
 	v.SourceStatus = "连接中"
 	v.OutputReady = false
 	v.Paused = true
-	p.publish(v, time.Now().UnixMilli())
+	p.publish(v, now)
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()

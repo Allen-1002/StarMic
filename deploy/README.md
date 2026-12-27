@@ -9,11 +9,12 @@
 ```sh
 umask 077
 mkdir -m 700 data secrets library sync updates mv
+mkdir -m 700 sync/words
 sha256sum -c SHA256SUMS
 docker compose -p starmic-online up -d --no-build library
 # 待 127.0.0.1:19325/info 就绪
 python3 -B setup.py
-docker compose -p starmic-online up -d --build starmic playlist-sync
+docker compose -p starmic-online up -d --build starmic playlist-sync word-timing
 ```
 
 4. 管理后台位于 `/admin/`，首次启动时在 `data/admin-setup-code` 生成八位一次性设置码，输入设置码后创建 8 至 128 个字符的管理密码。原来的 `secrets/admin_password` 文件仍需保留，保持 0600 权限，仅在首次设密时可替代设置码。仅在可信局域网使用，管理页面和点歌页均不应向公网转发。初始化生成独立管理员和普通服务账号，密码在 private/，管理员密码文件位于 private/，管理后台不要求资料库管理员密码。八位电视设备码仅作备用。电视上的 QQ 音乐授权二维码和邀请点歌二维码分别用于不同场景，后者不授予音乐账号管理权限。
@@ -21,6 +22,19 @@ docker compose -p starmic-online up -d --build starmic playlist-sync
 6. 星麦电视应用只接收内存中的实时音频。资料库的设置、账号授权状态、媒体元数据和播放队列可在 library/ 留存，临时缓存目录挂在内存中。未实现歌曲离线下载。此局域网版本的电视和遥控 HTTP 流量不加密，不要暴露到公网。
 7. 停止这一套独立服务用 `docker compose -p starmic-online stop`，保留数据。旧版未接入资料库，回退旧版会失去真实音频能力。
 
+
+## 逐字时间服务
+
+0.7.2 的 word-timing 使用现有资料库镜像内的 QQ 音乐 SDK。它只读取当前歌曲的 MID 并查询同步文本，未挂载账号目录、NAS 密码或歌曲文件。进程采用非特权用户，使用临时内存目录，不开放 TCP 端口。星麦通过 Unix 套接字读取时间轴。将后台歌词来源选为“音乐资料库”可停用后续的外部补查。
+
+从 0.7.1 升级时，后台更新只替换服务端程序和网页，不会自动创建辅助容器。请从核验后的同版本部署包复制 word_timing.py，并将包中 compose.yaml 的 word-timing 服务合并到现有部署，保持其余服务及私有配置。使用原部署用户在项目目录执行下面的命令。如果原有 sync/ 已映射至 /sync，主服务无需新增挂载。
+
+```sh
+mkdir -p -m 700 sync/words
+docker compose -p starmic-online up -d --no-build --no-deps word-timing
+```
+
+更新后，服务端根据已有的 STARMIC_SYNC_SOCKET 寻找相邻的 words/timing.sock，也可通过 STARMIC_WORD_SOCKET 指定套接字。辅助服务不可用时仍可播放歌曲。电视安装包维持 0.7.1（版本号 10）。
 
 ## 歌单同步
 

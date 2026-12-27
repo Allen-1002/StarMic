@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -216,7 +217,13 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	fresh.Lyrics = lines
 	fresh.Position = pos
 	fresh.PlaybackError = ""
-	if force || prev.MV != fresh.MV || prev.MVOffset != fresh.MVOffset || prev.HasPrevious != fresh.HasPrevious || prev.Paused != paused || prev.Instance != id || !prev.OutputReady || !prev.Connected || prev.SourceStatus != label || !slices.Equal(prev.Queue, next) || !sameItem(prev.Current, cur) || len(prev.Lyrics) != len(lines) || hasWords(prev.Lyrics) != hasWords(lines) || math.Abs(float64(p.room.position(now)-pos)) > 350 {
+	// Correct sustained position error sooner for short individually timed
+	// syllables. Keep the original threshold for ordinary playback.
+	tolerance := 350.0
+	if hasWords(lines) && !paused {
+		tolerance = 120
+	}
+	if force || prev.MV != fresh.MV || prev.MVOffset != fresh.MVOffset || prev.HasPrevious != fresh.HasPrevious || prev.Paused != paused || prev.Instance != id || !prev.OutputReady || !prev.Connected || prev.SourceStatus != label || !slices.Equal(prev.Queue, next) || !sameItem(prev.Current, cur) || len(prev.Lyrics) != len(lines) || hasWords(prev.Lyrics) != hasWords(lines) || math.Abs(float64(p.room.position(now)-pos)) > tolerance {
 		p.publish(fresh, now)
 	}
 	if id != p.lyricsID {
@@ -225,14 +232,32 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 			p.stopLyrics = nil
 		}
 		p.lyricsID = id
-		if id != "" && !usableLyrics(lines) {
-			lookup, cancel := context.WithTimeout(p.ctx, 22*time.Second)
-			p.stopLyrics = cancel
-			track := *q.Current.Media
-			if track.Duration <= 0 {
-				track.Duration = q.Current.Duration
+		if id != "" {
+			needLines := !usableLyrics(lines)
+			mid := ""
+			if !hasWords(lines) {
+				mid = p.wordRequest(q.Current.Media)
 			}
-			go func() { defer cancel(); p.getLyrics(lookup, id, &track) }()
+			if needLines || mid != "" {
+				lookup, cancel := context.WithTimeout(p.ctx, 22*time.Second)
+				p.stopLyrics = cancel
+				track := *q.Current.Media
+				if track.Duration <= 0 {
+					track.Duration = q.Current.Duration
+				}
+				go func() {
+					defer cancel()
+					var wg sync.WaitGroup
+					if mid != "" {
+						wg.Add(1)
+						go func() { defer wg.Done(); p.upgradeWords(lookup, id, mid) }()
+					}
+					if needLines {
+						p.getLyrics(lookup, id, &track)
+					}
+					wg.Wait()
+				}()
+			}
 		}
 	}
 	return nil

@@ -43,6 +43,7 @@ type Line struct {
 	Text  string `json:"text"`
 }
 type State struct {
+	LyricOffset   int64  `json:"lyricOffsetMs"`
 	MV            string `json:"mv,omitempty"`
 	MVOffset      int64  `json:"mvOffsetMs,omitempty"`
 	Volume        int    `json:"volume"`
@@ -68,17 +69,18 @@ type State struct {
 	Lyrics        []Line `json:"lyrics"`
 }
 type Action struct {
-	MV        bool     `json:"mv,omitempty"`
-	IDs       []string `json:"ids,omitempty"`
-	TargetID  string   `json:"targetId,omitempty"`
-	Volume    *int     `json:"volume,omitempty"`
-	Position  *int64   `json:"positionMs,omitempty"`
-	Vocal     *bool    `json:"vocal,omitempty"`
-	ID        string   `json:"id"`
-	EntryID   string   `json:"entryId"`
-	Action    string   `json:"action"`
-	Instance  string   `json:"instance"`
-	RequestID string   `json:"requestId"`
+	LyricOffset *int64   `json:"lyricOffsetMs,omitempty"`
+	MV          bool     `json:"mv,omitempty"`
+	IDs         []string `json:"ids,omitempty"`
+	TargetID    string   `json:"targetId,omitempty"`
+	Volume      *int     `json:"volume,omitempty"`
+	Position    *int64   `json:"positionMs,omitempty"`
+	Vocal       *bool    `json:"vocal,omitempty"`
+	ID          string   `json:"id"`
+	EntryID     string   `json:"entryId"`
+	Action      string   `json:"action"`
+	Instance    string   `json:"instance"`
+	RequestID   string   `json:"requestId"`
 }
 type Record struct {
 	SavedVolume *int   `json:"savedVolume,omitempty"`
@@ -171,6 +173,9 @@ func (r *Record) snapshot(now int64) State {
 	s.Position = r.position(now)
 	if s.Mode == demoMode {
 		s.Lyrics = lines(s.Current)
+	}
+	if s.Mode == libraryMode {
+		s.Lyrics = displayLines(s.Lyrics, s.LyricOffset)
 	}
 	if s.Lyrics == nil {
 		s.Lyrics = []Line{}
@@ -313,7 +318,7 @@ func (r *Record) apply(a Action, now int64) error {
 func (r Record) encoded() ([]byte, error) {
 	if r.State.Mode == libraryMode {
 		// MA owns the live queue. Strip the transient player data, including lyrics.
-		r.State = State{Version: r.State.Version, Mode: libraryMode, Paused: true}
+		r.State = State{Version: r.State.Version, Mode: libraryMode, Paused: true, LyricOffset: r.State.LyricOffset}
 		r.Clock = 0
 	}
 	return json.Marshal(r)

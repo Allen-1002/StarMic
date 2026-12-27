@@ -536,10 +536,18 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 		}
 	}
 	s := p.room.State
-	if a.Action == "volume" || a.Action == "vocal" || a.Action == "mv" {
+	if a.Action == "volume" || a.Action == "vocal" || a.Action == "mv" || a.Action == "lyricOffset" {
 		defer p.h.mu.Unlock()
 		next := p.room.Record
-		if a.Action == "mv" {
+		if a.Action == "lyricOffset" {
+			if s.Current == nil || a.EntryID != s.Current.EntryID {
+				return State{}, errStale
+			}
+			if a.LyricOffset == nil || *a.LyricOffset < -3000 || *a.LyricOffset > 3000 || *a.LyricOffset%100 != 0 {
+				return State{}, errors.New("歌词偏移无效")
+			}
+			next.State.LyricOffset = *a.LyricOffset
+		} else if a.Action == "mv" {
 			if s.Current == nil || s.Current.EntryID != a.EntryID || !s.Current.MVAvailable || p.room.videoID == "" || !p.h.preferences().MVEnabled {
 				return State{}, errStale
 			}

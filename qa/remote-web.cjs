@@ -29,6 +29,13 @@ const snap = async (p, name) => {
   );
   if (screens) await p.screenshot({ path: path.join(screens, name + ".png") });
 };
+const previewLines = [
+  { atMs: 61000, text: "把灯光调暗一点" },
+  { atMs: 66850, text: "让屋顶变成夜空" },
+  { atMs: 73500, text: "一颗星照亮另一颗" },
+];
+const retimed = (offset) =>
+  previewLines.map((line) => ({ ...line, atMs: line.atMs - offset }));
 async function fixture(browser, width, height, empty = false) {
   const ctx = await browser.newContext({ viewport: { width, height } });
   const page = await ctx.newPage();
@@ -37,7 +44,8 @@ async function fixture(browser, width, height, empty = false) {
     commands = [],
     searches = [];
   let ws,
-    delay = 0;
+    delay = 0,
+    rejectOffset = false;
   const state = {
     mode: "library",
     providerLabel: "音乐资料库",
@@ -113,7 +121,19 @@ async function fixture(browser, width, height, empty = false) {
     if (body.entryId !== (state.current?.entryId || ""))
       failures.push("stale track ID");
     const { action } = body;
-    if (action === "volume") state.volume = body.volume;
+    if (action === "lyricOffset") {
+      const value = body.lyricOffsetMs;
+      if (
+        !Number.isInteger(value) ||
+        value % 100 !== 0 ||
+        Math.abs(value) > 3000
+      )
+        failures.push("bad offset");
+      if (rejectOffset)
+        return route.fulfill({ status: 409, json: { error: "模拟调整失败" } });
+      state.lyricOffsetMs = value;
+      state.lyrics = retimed(value);
+    } else if (action === "volume") state.volume = body.volume;
     else if (action === "vocal") state.vocal = body.vocal;
     else if (action === "restart" || action === "seek") {
       state.positionMs = body.positionMs || 0;
@@ -141,6 +161,7 @@ async function fixture(browser, width, height, empty = false) {
     update,
     state,
     setDelay: (ms) => (delay = ms),
+    rejectOffset: (v) => (rejectOffset = v),
     done: async () => {
       await ctx.close();
       assert.deepEqual(failures, []);
@@ -182,8 +203,27 @@ async function layouts(browser) {
     [667, 375],
     [844, 390],
   ]) {
-    const { page: p, done } = await fixture(browser, w, h);
+    const { page: p, done, update } = await fixture(browser, w, h);
+    assert.equal(await p.isVisible("#lyricSync"), false);
     await snap(p, "remote-" + w);
+    update({ lyrics: retimed(200), lyricOffsetMs: 200 });
+    await p.waitForSelector("#lyricSync:enabled");
+    await snap(p, "lyrics-" + w);
+    await p.click("#lyricSync");
+    await text(p, "#lyricValue", "提前 0.2 秒");
+    await text(p, "#lyricPreview", previewLines[0].text);
+    await snap(p, "lyric-dialog-" + w);
+    assert.ok(
+      await p.evaluate(() => {
+        const dialog = document.getElementById("lyricDialog");
+        return (
+          dialog.scrollWidth <= dialog.clientWidth + 1 &&
+          dialog.getBoundingClientRect().bottom <= innerHeight + 1
+        );
+      }),
+      w + ": dialog overflow",
+    );
+    await p.click("#lyricClose");
     for (const id of [
       "volume",
       "seek",
@@ -372,6 +412,96 @@ async function idle(browser) {
   assert.equal(await p.locator("#mute").isVisible(), false);
   await done();
 }
+async function lyricTiming(browser) {
+  const {
+    page: p,
+    commands,
+    state,
+    update,
+    setDelay,
+    rejectOffset,
+    done,
+  } = await fixture(browser, 390, 844);
+  update({ lyrics: retimed(0) });
+  await p.click("#lyricSync");
+  await text(p, "#lyricValue", "0.0 秒");
+  await button(p, "#lyricReset", true);
+  const taps = (id, n) =>
+    p.evaluate(
+      ([id, n]) => {
+        for (let i = 0; i < n; i++) document.getElementById(id).click();
+      },
+      [id, n],
+    );
+  setDelay(120);
+  await taps("lyricEarlier", 2);
+  await text(p, "#lyricValue", "提前 0.2 秒");
+  await p.waitForTimeout(350);
+  assert.deepEqual(
+    commands.map((c) => c.lyricOffsetMs),
+    [100, 200],
+  );
+  await text(p, "#line", previewLines[0].text); // applying the adjustment twice would select the next line
+  await text(p, "#lyricPreview", previewLines[0].text);
+  await taps("lyricEarlier", 3);
+  await text(p, "#lyricValue", "提前 0.5 秒");
+  await text(p, "#lyricPreview", previewLines[1].text);
+  await taps("lyricLater", 8);
+  await text(p, "#lyricValue", "延后 0.3 秒");
+  await p.waitForTimeout(350);
+  assert.equal(state.lyricOffsetMs, -300);
+  await text(p, "#lyricPreview", previewLines[0].text);
+  await p.click("#lyricReset");
+  await text(p, "#lyricValue", "0.0 秒");
+  await p.waitForTimeout(180);
+  assert.equal(state.lyricOffsetMs, 0);
+  setDelay(0);
+  update({ lyricOffsetMs: 2900, lyrics: retimed(2900) });
+  await text(p, "#lyricValue", "提前 2.9 秒");
+  await taps("lyricEarlier", 4);
+  await button(p, "#lyricEarlier", true);
+  await text(p, "#lyricValue", "提前 3.0 秒");
+  await p.waitForTimeout(100);
+  update({ lyricOffsetMs: -2900, lyrics: retimed(-2900) });
+  await text(p, "#lyricValue", "延后 2.9 秒");
+  await taps("lyricLater", 5);
+  await button(p, "#lyricLater", true);
+  await text(p, "#lyricValue", "延后 3.0 秒");
+  await p.waitForTimeout(100);
+  assert.equal(state.lyricOffsetMs, -3000);
+  rejectOffset(true);
+  await p.click("#lyricReset");
+  await p.waitForSelector("#lyricError");
+  await text(p, "#lyricValue", "延后 3.0 秒");
+  rejectOffset(false);
+  setDelay(230);
+  const before = commands.length;
+  await taps("lyricEarlier", 8);
+  await p.waitForTimeout(50);
+  update({
+    instance: "different",
+    current: next,
+    lyrics: retimed(400),
+    lyricOffsetMs: 400,
+  });
+  await p.waitForSelector("#lyricDialog", { state: "hidden" });
+  await p.waitForTimeout(280);
+  assert.equal(
+    commands.length,
+    before + 1,
+    "no follow-up taps on a different track",
+  );
+  assert.equal(commands.at(-1).entryId, track.entryId);
+  await p.click("#lyricSync");
+  await text(p, "#lyricValue", "提前 0.4 秒");
+  update({ lyrics: [] });
+  await p.waitForSelector("#lyricDialog", { state: "hidden" });
+  assert.equal(await p.isVisible("#lyricSync"), false);
+  update({ mode: "demo", lyrics: retimed(0) });
+  await text(p, "#mode", "静音演示");
+  assert.equal(await p.isVisible("#lyricSync"), false);
+  await done();
+}
 (async () => {
   if (screens) await fs.mkdir(screens, { recursive: true });
   const browser = await chromium.launch({
@@ -382,6 +512,10 @@ async function idle(browser) {
   try {
     await layouts(browser);
     console.log("7 responsive layouts and accompaniment search passed");
+    await lyricTiming(browser);
+    console.log(
+      "Lyric timing, rapid taps, bounds, failure recovery, server timing and stale-entry isolation passed",
+    );
     await controls(browser);
     console.log(
       "Playback, seek/volume coalescing, stale-entry isolation and restore passed",
