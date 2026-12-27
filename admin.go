@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -37,18 +36,18 @@ type logLine struct {
 	Message string `json:"message"`
 }
 type adminState struct {
-	mu         sync.Mutex
-	prefs      atomic.Pointer[preferences]
-	start      time.Time
-	password   string
-	sessions   map[string]time.Time
-	logs       []logLine
-	updates    *updateManager
-	lastCPU    float64
-	sampled    time.Time
-	cpuPercent float64
-	nextQQ     time.Time
-	qq         string
+	mu          sync.Mutex
+	prefs       atomic.Pointer[preferences]
+	start       time.Time
+	credentials adminCredentials
+	sessions    map[string]time.Time
+	logs        []logLine
+	updates     *updateManager
+	lastCPU     float64
+	sampled     time.Time
+	cpuPercent  float64
+	nextQQ      time.Time
+	qq          string
 }
 
 func reportedVersion(r *http.Request) string {
@@ -85,7 +84,7 @@ func newAdmin(h *hub) (*adminState, error) {
 	if err != nil || len(pw) < 12 {
 		return nil, errors.New("admin password file missing or too short")
 	}
-	a := &adminState{password: digest(pw), start: time.Now(), sessions: map[string]time.Time{}, qq: "unavailable"}
+	a := &adminState{start: time.Now(), sessions: map[string]time.Time{}, qq: "unavailable"}
 	if _, err = h.db.Exec("CREATE TABLE IF NOT EXISTS admin_config (id INTEGER PRIMARY KEY, value TEXT NOT NULL)"); err != nil {
 		return nil, err
 	}
@@ -97,6 +96,9 @@ func newAdmin(h *hub) (*adminState, error) {
 	}
 	if err == nil && json.Unmarshal([]byte(raw), &s) != nil || !s.valid() {
 		return nil, errors.New("invalid admin settings")
+	}
+	if err = a.credentials.load(h.db, pw); err != nil {
+		return nil, err
 	}
 	a.prefs.Store(&s)
 	a.updates = newUpdater(h)
@@ -143,46 +145,17 @@ func (h *hub) adminAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := strings.TrimPrefix(r.URL.Path, "/api/admin/")
-	if (action == "status" && r.Method != "GET") || (action != "status" && r.Method != "POST") {
+	reading := action == "status" || action == "bootstrap"
+	if (reading && r.Method != "GET") || (!reading && r.Method != "POST") {
 		fail(w, 405, "请求方式无效")
 		return
 	}
-	now := time.Now()
-	if action == "login" {
-		h.mu.Lock()
-		ok := h.take("admin:"+peer(r), 10, now.UnixMilli())
-		h.mu.Unlock()
-		if !ok {
-			fail(w, 429, "请稍后再试")
-			return
-		}
-		var input struct {
-			Password string `json:"password"`
-		}
-		if !readBody(w, r, &input) {
-			return
-		}
-		if subtle.ConstantTimeCompare([]byte(digest(input.Password)), []byte(a.password)) != 1 {
-			fail(w, 401, "密码错误")
-			return
-		}
-		token := randomID()
-		a.mu.Lock()
-		for k, exp := range a.sessions {
-			if !now.Before(exp) {
-				delete(a.sessions, k)
-			}
-		}
-		if len(a.sessions) >= 32 {
-			a.mu.Unlock()
-			fail(w, 429, "后台会话已满")
-			return
-		}
-		a.sessions[digest(token)] = now.Add(8 * time.Hour)
-		a.mu.Unlock()
-		reply(w, map[string]string{"token": token})
+	switch action {
+	case "bootstrap", "setup", "login", "password":
+		h.passwordAPI(w, r, action)
 		return
 	}
+	now := time.Now()
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	id := digest(token)
 	a.mu.Lock()

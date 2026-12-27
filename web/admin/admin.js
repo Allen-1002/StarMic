@@ -82,12 +82,44 @@ function showPassword(show) {
   $("reveal").setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
   draw($("reveal").firstElementChild, show ? "blind" : "eye");
 }
+function revealField(button, show) {
+  const input = $(button.dataset.reveal);
+  const label = input.labels[0].textContent;
+  input.type = show ? "text" : "password";
+  button.setAttribute("aria-label", (show ? "隐藏" : "显示") + label);
+  button.setAttribute("aria-pressed", String(show));
+  draw(button.firstElementChild, show ? "blind" : "eye");
+}
+for (const button of document.querySelectorAll("[data-reveal]")) {
+  button.onclick = () =>
+    revealField(button, $(button.dataset.reveal).type === "password");
+}
+function clearSecrets(form) {
+  form.reset();
+  for (const field of form.querySelectorAll("input")) {
+    field.value = "";
+    field.removeAttribute("aria-invalid");
+  }
+  for (const button of form.querySelectorAll("[data-reveal]"))
+    revealField(button, false);
+  error(form === $("setupForm") ? "setupError" : "passwordError", "");
+}
+function lockForm(form, locked) {
+  form.setAttribute("aria-busy", String(locked));
+  for (const field of form.querySelectorAll("input,button"))
+    field.disabled = locked;
+}
 function closed(msg = "") {
   epoch++;
   setAuth("");
   clearTimeout(pollTimer);
   clearTimeout(toastTimer);
   if ($("confirm").open) $("confirm").close();
+  if ($("passwordDialog").open) $("passwordDialog").close();
+  clearSecrets($("passwordForm"));
+  clearSecrets($("setupForm"));
+  lockForm($("passwordForm"), false);
+  lockForm($("setupForm"), false);
   confirmation = null;
   busy = "";
   reading = dirty = false;
@@ -103,17 +135,19 @@ function closed(msg = "") {
   $("logList").replaceChildren();
   error("loginError", msg);
   error("backendError", "");
+  void bootstrap(msg);
 }
 async function api(op, body) {
   const generation = epoch;
   const controller = new AbortController();
+  const publicRequest = ["bootstrap", "login", "setup"].includes(op);
   const timer = setTimeout(
     () => controller.abort(),
-    op === "status" ? 10000 : 30000,
+    op === "status" || op === "bootstrap" ? 10000 : 30000,
   );
   try {
     const headers = {};
-    if (auth && op !== "login") headers.Authorization = "Bearer " + auth;
+    if (auth && !publicRequest) headers.Authorization = "Bearer " + auth;
     if (body) headers["Content-Type"] = "application/json";
     const res = await fetch("/api/admin/" + op, {
       method: body ? "POST" : "GET",
@@ -126,11 +160,15 @@ async function api(op, body) {
     });
     const data = await res.json().catch(() => null);
     if (generation !== epoch) throw new Error("会话已变更");
-    if (res.status === 401 && op !== "login") {
+    if (res.status === 401 && !publicRequest) {
       closed("请重新登录");
       throw Error("请重新登录");
     }
-    if (!res.ok || !data) throw Error(data?.error || "请求失败");
+    if (!res.ok || !data) {
+      const failure = Error(data?.error || "请求失败");
+      failure.status = res.status;
+      throw failure;
+    }
     return data;
   } catch (e) {
     if (e.name === "AbortError") throw Error("请求超时");
@@ -263,6 +301,7 @@ function actions() {
     p,
   );
   const enabled = !!u.enabled;
+  $("changePassword").disabled = !!busy;
   $("options").disabled = !!busy || !status.settings;
   $("quality").disabled = !$("mvEnabled").checked;
   $("save").disabled = !dirty;
@@ -354,7 +393,7 @@ async function readStatus() {
       if (status) {
         pill("health", "连接中断", "bad");
         error("backendError", e.message);
-      } else error("loginError", e.message);
+      } else authPending(e.message, true);
     }
   } finally {
     if (generation === epoch) {
@@ -459,28 +498,163 @@ $("settingsForm").onsubmit = (e) => {
   e.preventDefault();
   if (dirty) void act("settings", settings());
 };
+let bootstrapRequest = 0;
+function authPending(message = "连接中", retry = false) {
+  $("authState").hidden = false;
+  $("adminLogin").hidden = $("setupForm").hidden = true;
+  text("authMessage", message);
+  $("authRetry").hidden = !retry;
+}
+async function bootstrap(msg = "", quiet = false) {
+  const sequence = ++bootstrapRequest;
+  const generation = epoch;
+  const wasSetup = !$("setupForm").hidden;
+  if (!quiet) authPending();
+  try {
+    const data = await api("bootstrap");
+    if (sequence !== bootstrapRequest || generation !== epoch) return;
+    if (typeof data.setup !== "boolean") throw Error("无法读取初始化状态");
+    if (data.setup) {
+      setAuth("");
+      $("password").value = "";
+      showPassword(false);
+    } else if (auth) {
+      await readStatus();
+      return;
+    } else if (wasSetup) {
+      clearSecrets($("setupForm"));
+      msg = "管理密码已设置，请登录";
+    }
+    $("authState").hidden = true;
+    $("setupForm").hidden = !data.setup;
+    $("adminLogin").hidden = data.setup;
+    if (!data.setup) error("loginError", msg);
+  } catch (e) {
+    if (sequence === bootstrapRequest && generation === epoch && !quiet)
+      authPending(e.message, true);
+  }
+}
+$("authRetry").onclick = () => bootstrap();
+function checkNewPassword(next, confirmation, target) {
+  // Count Unicode code points just as the server does, including non-BMP characters.
+  const length = Array.from(next.value).length;
+  const invalid = length < 8 || length > 128;
+  const mismatch = next.value !== confirmation.value;
+  if (!invalid && !mismatch) return true;
+  const bad = invalid ? next : confirmation;
+  bad.setAttribute("aria-invalid", "true");
+  error(
+    target,
+    invalid ? "新密码应为 8 至 128 个字符" : "两次输入的密码不一致",
+  );
+  bad.focus();
+  return false;
+}
+function beginSession(result) {
+  if (!result?.token) throw Error("登录失败");
+  setAuth(result.token);
+  clearSecrets($("setupForm"));
+  $("password").value = "";
+  showPassword(false);
+  error("loginError", "");
+  checkOnOpen = true;
+  busy = "";
+  authPending();
+  void readStatus();
+}
 $("reveal").onclick = () => showPassword($("password").type === "password");
 $("adminLogin").onsubmit = async (e) => {
   e.preventDefault();
-  if (busy || $("login").disabled) return;
+  if (busy || $("login").disabled || $("adminLogin").hidden) return;
   const generation = ++epoch;
   $("login").disabled = true;
   error("loginError", "");
   try {
     const result = await api("login", { password: $("password").value });
-    if (generation !== epoch) return;
-    if (!result.token) throw Error("登录失败");
-    setAuth(result.token);
-    $("password").value = "";
-    showPassword(false);
-    checkOnOpen = true;
-    await readStatus();
+    if (generation === epoch) beginSession(result);
   } catch (e) {
-    if (epoch === generation) error("loginError", e.message);
+    if (generation === epoch) {
+      error("loginError", e.message);
+      void bootstrap(e.message, true);
+    }
   } finally {
-    if (epoch === generation) $("login").disabled = false;
+    if (generation === epoch) $("login").disabled = false;
   }
 };
+const setupForm = $("setupForm"),
+  passwordForm = $("passwordForm"),
+  passwordDialog = $("passwordDialog");
+for (const form of [setupForm, passwordForm]) {
+  form.oninput = () => {
+    for (const el of form.querySelectorAll("[aria-invalid]"))
+      el.removeAttribute("aria-invalid");
+    error(form === setupForm ? "setupError" : "passwordError", "");
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (busy || form.hidden || form.getAttribute("aria-busy") === "true")
+      return;
+    const first = form === setupForm;
+    const current = first ? $("setupCode") : $("currentPassword");
+    const next = first ? $("setupPassword") : $("newPassword");
+    const confirm = first ? $("setupConfirm") : $("confirmPassword");
+    const target = first ? "setupError" : "passwordError";
+    if (!checkNewPassword(next, confirm, target)) return;
+    const generation = ++epoch;
+    busy = first ? "setup" : "password";
+    clearTimeout(pollTimer);
+    reading = false;
+    lockForm(form, true);
+    actions();
+    error(target, "");
+    try {
+      const result = await api(
+        busy,
+        first
+          ? { code: current.value, password: next.value }
+          : { current: current.value, password: next.value },
+      );
+      if (generation !== epoch) return;
+      if (!result?.token) throw Error("未获取管理会话，请重新登录");
+      if (first) {
+        beginSession(result);
+      } else {
+        setAuth(result.token);
+        clearSecrets(form);
+        passwordDialog.close();
+        notify("管理密码已修改");
+      }
+    } catch (e) {
+      if (generation !== epoch) return;
+      error(target, e.message);
+      if (first) {
+        // A concurrent tab may already have completed setup.
+        await bootstrap("", true);
+      } else if (e.status === 400) {
+        current.value = "";
+      }
+    } finally {
+      if (generation === epoch) {
+        busy = "";
+        lockForm(form, false);
+        if (!first) {
+          actions();
+          void readStatus();
+        }
+      }
+    }
+  };
+}
+$("changePassword").onclick = () => {
+  if (!auth || busy) return;
+  clearSecrets(passwordForm);
+  passwordDialog.showModal();
+};
+$("passwordCancel").onclick = () => passwordDialog.close();
+passwordDialog.oncancel = (e) => {
+  if (busy === "password") e.preventDefault();
+};
+passwordDialog.onclose = () => clearSecrets(passwordForm);
 $("logout").onclick = async () => {
   if (!auth) return;
   const generation = ++epoch;
@@ -494,9 +668,10 @@ $("logout").onclick = async () => {
 };
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearTimeout(pollTimer);
-  else void readStatus();
+  else if (auth) void readStatus();
+  else if (!busy && !$("login").disabled) void bootstrap("", true);
 });
 try {
   auth = sessionStorage.getItem(key) || "";
 } catch {}
-if (auth) void readStatus();
+void bootstrap();

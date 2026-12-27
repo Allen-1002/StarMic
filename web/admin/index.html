@@ -34,7 +34,87 @@
     <main class="frame">
       <section id="auth">
         <img src="/microphone.svg" alt="" class="art" />
-        <form id="adminLogin" class="card">
+        <div id="authState" role="status" class="card">
+          <div class="glyph"><i data-icon="lock"></i></div>
+          <span id="authMessage">连接中</span>
+          <button type="button" id="authRetry" hidden>
+            <i data-icon="refresh"></i>重试
+          </button>
+        </div>
+        <form id="setupForm" class="card secret-form" hidden>
+          <div class="glyph"><i data-icon="lock"></i></div>
+          <h1>首次设置管理密码</h1>
+
+          <label for="setupCode">一次性设置码</label>
+          <div class="input">
+            <input
+              id="setupCode"
+              type="password"
+              autocomplete="one-time-code"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="8 位设置码或初始密码"
+              required
+            />
+            <button
+              class="square"
+              type="button"
+              aria-label="显示一次性设置码"
+              data-reveal="setupCode"
+              aria-controls="setupCode"
+            >
+              <i data-icon="eye"></i>
+            </button>
+          </div>
+
+          <label for="setupPassword">新密码</label>
+          <div class="input">
+            <input
+              id="setupPassword"
+              type="password"
+              autocomplete="new-password"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="8 至 128 个字符"
+              required
+            />
+            <button
+              class="square"
+              type="button"
+              aria-label="显示新密码"
+              data-reveal="setupPassword"
+              aria-controls="setupPassword"
+            >
+              <i data-icon="eye"></i>
+            </button>
+          </div>
+
+          <label for="setupConfirm">确认新密码</label>
+          <div class="input">
+            <input
+              id="setupConfirm"
+              type="password"
+              autocomplete="new-password"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+            />
+            <button
+              class="square"
+              type="button"
+              aria-label="显示确认新密码"
+              data-reveal="setupConfirm"
+              aria-controls="setupConfirm"
+            >
+              <i data-icon="eye"></i>
+            </button>
+          </div>
+          <div id="setupError" role="alert" class="error" hidden></div>
+          <button id="setupSubmit" type="submit" class="primary">
+            设置并登录 <i data-icon="arrow"></i>
+          </button>
+        </form>
+        <form id="adminLogin" class="card" hidden>
           <div class="glyph"><i data-icon="lock"></i></div>
           <h1>星麦管理</h1>
           <label for="password">管理密码</label>
@@ -106,6 +186,14 @@
             <section class="card" id="settings">
               <div class="section-title">
                 <h2><i data-icon="sliders"></i>播放设置</h2>
+                <button
+                  id="changePassword"
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-controls="passwordDialog"
+                >
+                  <i data-icon="lock"></i>修改管理密码
+                </button>
               </div>
               <form id="settingsForm">
                 <fieldset id="options" disabled>
@@ -207,6 +295,83 @@
         </div>
       </div>
     </main>
+    <dialog id="passwordDialog" aria-labelledby="passwordTitle">
+      <form id="passwordForm" class="secret-form">
+        <h2 id="passwordTitle"><i data-icon="lock"></i>修改管理密码</h2>
+
+        <label for="currentPassword">当前密码</label>
+        <div class="input">
+          <input
+            id="currentPassword"
+            type="password"
+            autocomplete="current-password"
+            autocapitalize="none"
+            spellcheck="false"
+            autofocus
+            required
+          />
+          <button
+            class="square"
+            type="button"
+            aria-label="显示当前密码"
+            data-reveal="currentPassword"
+            aria-controls="currentPassword"
+          >
+            <i data-icon="eye"></i>
+          </button>
+        </div>
+
+        <label for="newPassword">新密码</label>
+        <div class="input">
+          <input
+            id="newPassword"
+            type="password"
+            autocomplete="new-password"
+            autocapitalize="none"
+            spellcheck="false"
+            placeholder="8 至 128 个字符"
+            required
+          />
+          <button
+            class="square"
+            type="button"
+            aria-label="显示新密码"
+            data-reveal="newPassword"
+            aria-controls="newPassword"
+          >
+            <i data-icon="eye"></i>
+          </button>
+        </div>
+
+        <label for="confirmPassword">确认新密码</label>
+        <div class="input">
+          <input
+            id="confirmPassword"
+            type="password"
+            autocomplete="new-password"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+          />
+          <button
+            class="square"
+            type="button"
+            aria-label="显示确认新密码"
+            data-reveal="confirmPassword"
+            aria-controls="confirmPassword"
+          >
+            <i data-icon="eye"></i>
+          </button>
+        </div>
+        <div id="passwordError" role="alert" class="error" hidden></div>
+        <div class="actions">
+          <button id="passwordCancel" type="button">取消</button
+          ><button id="passwordSubmit" type="submit" class="primary">
+            保存密码
+          </button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="confirm" aria-labelledby="question">
       <form method="dialog">
         <h2 id="question"></h2>

@@ -244,7 +244,7 @@ dialog {
 .input:focus-within {
   border-color: var(--pink);
 }
-#password {
+.input input {
   flex: 1;
   border: 0;
   outline: none;
@@ -807,4 +807,118 @@ dialog p {
 }
 .actions button {
   min-width: max-content;
+}
+
+#setupForm,
+#authState {
+  justify-self: center;
+  width: min(452px, 100%);
+  padding: 34px clamp(22px, 3vw, 38px);
+}
+#authState {
+  display: grid;
+  gap: 22px;
+  justify-items: center;
+  text-align: center;
+}
+#authMessage {
+  font-size: 18px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#setupForm .glyph {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  margin-inline: auto;
+}
+#setupForm h1 {
+  font-size: 28px;
+  text-align: center;
+  margin: 16px 0 23px;
+}
+.secret-form label {
+  display: block;
+  margin: 16px 0 7px;
+  color: #ddd5e3;
+  font-size: 16px;
+}
+.secret-form .input input {
+  min-height: 49px;
+  font-size: 17px;
+}
+.secret-form input::placeholder {
+  color: #a7a1b6;
+  font-size: 16px;
+}
+.secret-form .input:has([aria-invalid="true"]) {
+  border-color: #ff9184;
+}
+.secret-form button[aria-pressed="true"] {
+  color: var(--pink);
+}
+#setupSubmit {
+  width: 100%;
+  margin-top: 24px;
+  min-height: 51px;
+  border-radius: 14px;
+  font-size: 17px;
+}
+#changePassword {
+  color: var(--pink);
+  background: transparent;
+  border: none;
+  padding: 5px 0 5px 8px;
+  gap: 6px;
+}
+#changePassword:hover {
+  color: #ffdcca;
+}
+#changePassword svg {
+  width: 17px;
+  height: 17px;
+}
+#passwordDialog {
+  max-height: 90dvh;
+  overscroll-behavior: contain;
+  width: min(432px, 92vw);
+}
+#passwordDialog .actions {
+  margin-top: 24px;
+}
+@media (max-width: 720px) {
+  #auth:has(#setupForm:not([hidden])) {
+    gap: 0;
+    justify-content: center;
+    padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+  #auth:has(#setupForm:not([hidden])) .art {
+    width: clamp(76px, calc(100svh - 565px), 200px);
+  }
+  #setupForm {
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    padding: 0 5px;
+  }
+  #setupForm h1 {
+    font-size: 25px;
+    margin: 7px 0 22px;
+  }
+}
+@media (max-width: 360px) {
+  #changePassword {
+    font-size: 14px;
+  }
+  #changePassword i {
+    display: none;
+  }
+  #passwordDialog {
+    padding: 22px 18px;
+  }
+}
+@media (max-height: 570px) and (max-width: 720px) {
+  #auth:has(#setupForm:not([hidden])) .art {
+    display: none;
+  }
 }

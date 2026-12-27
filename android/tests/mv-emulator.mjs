@@ -31,7 +31,7 @@ const server=createServer(async(req,res)=>{
     const reply=v=>res.end(JSON.stringify(v));
     const {pathname:path,searchParams}=new URL(req.url,'http://localhost');
     assert.ok(!req.url.includes(token));
-    assert.equal(req.headers['x-starmic-version'],'0.7.0');
+    assert.equal(req.headers['x-starmic-version'],'0.7.1');
     versions.add(path.startsWith('/api/tv/mv/')?'mv':path);
     if(path==='/api/tv')return reply({...pairing,token,state:state()});
     if(path==='/api/tv/update'){assert.ok(!req.headers.authorization);res.writeHead(404);return res.end();}

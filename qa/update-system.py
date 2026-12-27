@@ -94,7 +94,10 @@ def exercise(root):
     def state():return req('admin/status')['update']
     def start():
         nonlocal token
-        token=req('admin/login',{'password':pw})['token']
+        if req('admin/bootstrap')['setup']:
+            token=req('admin/setup',{'code':pw,'password':'test-'+pw})['token']
+        else:
+            token=req('admin/login',{'password':'test-'+pw})['token']
         return True
     def newprocess():
         return subprocess.Popen(['./first'],env=env)

@@ -15,6 +15,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.Proxy;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.Signature;
@@ -61,13 +63,13 @@ final class TvRelease {
         if (!verify.verify(Base64.decode(info.getString("signature"),Base64.NO_WRAP))) throw new IOException();
     }
     private static HttpURLConnection open(String url) throws IOException {
-        HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+        HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection(Proxy.NO_PROXY);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("X-StarMic-Version", Defaults.VERSION);
         c.setRequestProperty("Accept-Encoding","identity");
         c.setConnectTimeout(3500);
-        c.setReadTimeout(6000);
+        c.setReadTimeout(15000);
         return c;
     }
     static TvRelease check(Context context,String source) throws Exception {
@@ -91,38 +93,97 @@ final class TvRelease {
     }
     interface Progress { void show(int percent); }
 
-    void download(Context context,Progress progress) throws Exception {
-        File temp=File.createTempFile("starmic-",".apk",context.getCacheDir());
-        HttpURLConnection c=open(origin+"/download/StarMic-TV.apk");
+    private static final class Failure extends IOException {
+        Failure(String message) {super(message);}
+    }
+    static String explain(Exception e) {
+        if(e instanceof Failure) return e.getMessage();
+        if(e instanceof java.io.EOFException) return "下载不完整，请重试";
+        if(e instanceof SocketTimeoutException) return "下载超时，请重试";
+        if(e instanceof SecurityException) return "系统限制了安装包访问";
+        if(e instanceof IOException) return "连接 NAS 失败，请重试";
+        return "无法读取更新包";
+    }
+    private static File tempFile(Context context) throws IOException {
+        for (File dir : new File[]{context.getCacheDir(),context.getFilesDir()}) {
+            if (dir==null || dir.getUsableSpace()<512*1024L) continue;
+            try { return File.createTempFile("starmic-", ".apk",dir); }
+            catch(IOException unavailable) { /* Try the other private app directory. */ }
+        }
+        throw new Failure("电视存储空间不足或不可写");
+    }
+    @SuppressWarnings("deprecation")
+    private void verifyArchive(Context context,File temp) throws Exception {
+        PackageManager pm=context.getPackageManager();
+        PackageInfo apk=null;
+        byte[] signing=null;
         try {
-            if (c.getResponseCode()!=200 || (c.getContentLengthLong()>=0 && c.getContentLengthLong()!=size))
-                throw new IOException();
+            apk=pm.getPackageArchiveInfo(temp.getAbsolutePath(),flags());
+            if(apk!=null) signing=certificate(apk);
+        } catch (RuntimeException | IOException unavailable) {
+            // Some vendor firmware omits SigningInfo for an uninstalled archive.
+        }
+        if(signing==null && Build.VERSION.SDK_INT>=28) {
+            try {
+                apk=pm.getPackageArchiveInfo(temp.getAbsolutePath(),PackageManager.GET_SIGNATURES);
+                if(apk!=null && apk.signatures!=null && apk.signatures.length==1)
+                    signing=apk.signatures[0].toByteArray();
+            } catch (RuntimeException unavailable) {
+                throw new Failure("系统无法解析安装包");
+            }
+        }
+        if(apk==null) throw new Failure("系统无法解析安装包");
+        if(!context.getPackageName().equals(apk.packageName)) throw new Failure("安装包名称不匹配");
+        if(!name.equals(apk.versionName) || version(apk)!=code) throw new Failure("安装包版本不匹配");
+        if(version(pm.getPackageInfo(context.getPackageName(),0))>=code) throw new Failure("已是最新版本");
+        if(signing==null) throw new Failure("系统无法读取安装包签名");
+        if(!Arrays.equals(signer,signing)) throw new Failure("安装包签名不匹配");
+    }
+    void download(Context context,Progress progress) throws Exception {
+        for(int attempt=0;attempt<2;attempt++){
+            try { downloadOnce(context,progress);return; }
+            catch(Failure permanent){throw permanent;}
+            catch(IOException transientError){
+                if(attempt!=0 || Thread.currentThread().isInterrupted()) throw transientError;
+                Thread.sleep(500);
+            }
+        }
+    }
+    private void downloadOnce(Context context,Progress progress) throws Exception {
+        File temp=tempFile(context);
+        HttpURLConnection c=null;
+        try {
+            c=open(origin+"/download/StarMic-TV.apk");
+            int status=c.getResponseCode();
+            if(status!=200) throw new Failure("下载失败 HTTP "+status);
+            int length=c.getContentLength();
+            if(length>=0 && length!=size) throw new Failure("安装包大小不匹配，请重新检查更新");
+            if(temp.getUsableSpace()<size+256*1024L) throw new Failure("电视存储空间不足");
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(temp)) {
                 byte[] data=new byte[16384];
                 int total=0,n,last=-1;
                 while ((n=in.read(data))!=-1) {
                     total+=n;
-                    if (total>size || Thread.currentThread().isInterrupted()) throw new IOException();
+                    if(Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    if(total>size) throw new Failure("安装包大小不匹配");
                     digest.update(data,0,n);
-                    out.write(data,0,n);
+                    try {out.write(data,0,n);}
+                    catch(IOException storage){throw new Failure("无法写入电视存储");}
                     int percent=(int)(total*100L/size);
-                    if (percent!=last) { last=percent;progress.show(percent); }
+                    if (percent!=last) {last=percent;progress.show(percent);}
                 }
-                if (total!=size) throw new IOException();
+                if (total!=size) throw new java.io.EOFException();
             }
             StringBuilder hex=new StringBuilder();
             for(byte b:digest.digest()) hex.append(Integer.toHexString((b&255)|256).substring(1));
-            if (!hash.equals(hex.toString())) throw new IOException();
-            PackageManager pm=context.getPackageManager();
-            PackageInfo apk=pm.getPackageArchiveInfo(temp.getAbsolutePath(),flags());
-            if (apk==null || !context.getPackageName().equals(apk.packageName) || !name.equals(apk.versionName)
-                    || version(apk)!=code || version(pm.getPackageInfo(context.getPackageName(),0))>=code
-                    || !Arrays.equals(signer,certificate(apk)) || Thread.currentThread().isInterrupted()
-                    || !temp.renameTo(UpdateProvider.apk(context))) throw new IOException();
+            if(!hash.equals(hex.toString())) throw new Failure("安装包完整性校验失败");
+            verifyArchive(context,temp);
+            if(Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if(!temp.renameTo(UpdateProvider.apk(context))) throw new Failure("无法保存已验证的安装包");
         } finally {
-            c.disconnect();
-            if (temp.exists()) temp.delete();
+            if(c!=null)c.disconnect();
+            if(temp.exists())temp.delete();
         }
     }
 }

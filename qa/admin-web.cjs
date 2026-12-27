@@ -106,13 +106,19 @@ async function setup(browser, width, height) {
         ),
       });
     const op = u.slice("/api/admin/".length);
-    if ((op === "status" ? "GET" : "POST") !== req.method())
+    if (
+      (op === "status" || op === "bootstrap" ? "GET" : "POST") !== req.method()
+    )
       errors.push("incorrect method " + op);
     const body = req.postDataJSON(),
       auth = req.headers().authorization;
     calls.push({ op, body });
     const reply = (json) => route.fulfill({ json }),
       fail = (status, error) => route.fulfill({ status, json: { error } });
+    if (op === "bootstrap") {
+      if (auth) errors.push("bootstrap received authorization");
+      return reply({ setup: false });
+    }
     if (op === "login") {
       if (auth) errors.push("login auth leaked");
       return body.password === "test-only"
@@ -158,6 +164,7 @@ async function setup(browser, width, height) {
     return reply({ ok: true });
   });
   await p.goto(base + "/admin/");
+  await p.waitForSelector("#adminLogin");
   return session;
 }
 async function login(f) {

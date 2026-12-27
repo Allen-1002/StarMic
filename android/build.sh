@@ -53,7 +53,7 @@ if [[ ! -f "$key" ]]; then
 fi
 [[ -s "$pass_file" ]] || { echo "Existing key requires STARMIC_KEY_PASS_FILE" >&2; exit 1; }
 "$BT/apksigner" sign --ks "$key" --ks-key-alias starmicdebug --ks-pass "file:$pass_file" \
-  --v4-signing-enabled false --out "$apk" "$stage/align.apk"
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$apk" "$stage/align.apk"
 "$BT/apksigner" verify --verbose --print-certs "$apk"
 "$BT/zipalign" -c -p 4 "$apk"
 if [[ -z "${1:-}" ]]; then

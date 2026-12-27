@@ -64,6 +64,27 @@ func TestAdminIsolationAndPreferences(t *testing.T) {
 	call("login", "", "{}", 401, false)
 	payload := `{"password":"` + secret + `"}`
 	call("login", "", payload, 403, true)
+	call("login", "", payload, 401, false)
+	call("setup", "", `{"code":"wrong","password":"fixture-only-123"}`, 400, false)
+	code, err := os.ReadFile(filepath.Join(d, "admin-setup-code"))
+	if err != nil || len(code) != 8 {
+		t.Fatal("setup code missing")
+	}
+	var first struct{ Token string }
+	setupBody := `{"code":"` + string(code) + `","password":"fixture-only-123"}`
+	if json.Unmarshal([]byte(call("setup", "", setupBody, 200, false)), &first) != nil || first.Token == "" {
+		t.Fatal("setup failed")
+	}
+	if _, err = os.Stat(filepath.Join(d, "admin-setup-code")); !os.IsNotExist(err) {
+		t.Fatal("setup file retained")
+	}
+	call("setup", "", setupBody, 409, false)
+	call("password", "", `{}`, 401, false)
+	call("password", first.Token, `{"current":"incorrect","password":"other-fixture"}`, 400, false)
+	call("password", first.Token, `{"current":"fixture-only-123","password":"other-fixture"}`, 200, false)
+	call("status", first.Token, "", 401, false)
+	call("login", "", `{"password":"fixture-only-123"}`, 401, false)
+	payload = `{"password":"other-fixture"}`
 	var login struct{ Token string }
 	if json.Unmarshal([]byte(call("login", "", payload, 200, false)), &login) != nil || login.Token == "" {
 		t.Fatal("login failed")
@@ -78,7 +99,7 @@ func TestAdminIsolationAndPreferences(t *testing.T) {
 	call("logout", login.Token, "{}", 200, false)
 	call("status", login.Token, "", 401, false)
 	copy, e := newAdmin(f.hub)
-	if e != nil || copy.prefs.Load().Volume != 44 {
+	if e != nil || copy.prefs.Load().Volume != 44 || !copy.credentials.matches("other-fixture") || copy.credentials.matches(secret) {
 		t.Fatal("not persisted", e)
 	}
 }

@@ -14,7 +14,7 @@ final class TvUpdater {
     private Thread job;
     private AlertDialog prompt;
     private TvRelease offered, permissionPending;
-    private boolean online, checkingManually, skipOnce, autoPrompt;
+    private boolean resumed, online, checkingManually, skipOnce, autoPrompt;
     private int declined;
 
     TvUpdater(MainActivity host) { this.host=host; }
@@ -46,7 +46,8 @@ final class TvUpdater {
             return;
         }
         if (skipOnce) { skipOnce=false;return; }
-        if (permissionPending==null) check(false);
+        if (permissionPending!=null) continueAfterPermission();
+        else check(false);
     }
 
     void check(boolean manual) {
@@ -119,6 +120,7 @@ final class TvUpdater {
         return Build.VERSION.SDK_INT<26 || host.getPackageManager().canRequestPackageInstalls();
     }
     private void settings(TvRelease release) {
+        resumed=false;
         permissionPending=release;
         try {
             host.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -129,7 +131,11 @@ final class TvUpdater {
         }
     }
     void resumed() {
-        if (permissionPending==null) return;
+        resumed=true;
+        continueAfterPermission();
+    }
+    private void continueAfterPermission() {
+        if (!resumed || !online || permissionPending==null || job!=null) return;
         TvRelease release=permissionPending;
         permissionPending=null;
         if (allowed()) download(release);
@@ -163,12 +169,14 @@ final class TvUpdater {
                         host.commandError("无法打开系统安装器");
                     }
                 });
-            } catch (Exception ignored) {
+            } catch (Exception failure) {
+                final String reason=TvRelease.explain(failure);
+                android.util.Log.w("StarMicUpdate",reason+" ("+failure.getClass().getSimpleName()+")");
                 host.runOnUiThread(()->{
                     if (task!=job) return;
                     job=null;
                     hide();
-                    host.commandError("更新包下载或校验失败");
+                    host.commandError(reason);
                 });
             }
         },"tv-download");
@@ -180,6 +188,7 @@ final class TvUpdater {
         hide();
     }
     void newVisit() {
+        resumed=false;
         if (!skipOnce && permissionPending==null) declined=0;
     }
 }

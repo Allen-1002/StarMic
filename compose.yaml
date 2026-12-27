@@ -40,7 +40,7 @@ services:
       - ./sync:/sync
   starmic:
     build: .
-    image: starmic:0.7.0
+    image: starmic:0.7.1
     container_name: starmic
     depends_on: [library]
     restart: unless-stopped
