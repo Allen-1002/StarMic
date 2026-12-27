@@ -1,7 +1,12 @@
 package app.starmic.tv;
 
 import android.media.MediaDataSource;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
@@ -9,20 +14,79 @@ import java.net.URL;
 
 /** Bounded, memory-only random access. MediaExtractor receives no origin, token or redirect. */
 final class VideoInput extends MediaDataSource {
-    private final String url, token;
-    private final byte[] page = new byte[VideoPolicy.BLOCK];
-    private volatile boolean closed;
+    private final String url, token, id;
+    private final byte[] page;
+    private final boolean online;
+    private boolean attempted;
+    private volatile long format, duration;
+    private volatile VideoStream stream;
+    private volatile boolean closed, failed;
     private volatile HttpURLConnection active;
     private long size = -1, base = -1;
 
-    VideoInput(String server, String id, String token) {
+    VideoInput(String server, String id, String token, boolean online) {
         url = VideoPolicy.address(server,id);
+        this.online = online;
+        this.id = id;
+        page = online ? null : new byte[VideoPolicy.BLOCK];
         if (token == null || token.isEmpty()) throw new IllegalArgumentException("Missing TV session");
         this.token = token;
     }
 
+    // The app sends the bearer only to the selected room. Keep the media
+    // session in memory; errors are intentionally not propagated with URLs.
+    private VideoStream session() throws IOException {
+        if (attempted || closed) throw new IOException("Session unavailable");
+        attempted = true;
+        HttpURLConnection c = (HttpURLConnection)new URL(url+"/session").openConnection(Proxy.NO_PROXY);
+        active=c;
+        try {
+            if (closed) throw new IOException();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(3500);
+            c.setReadTimeout(11000);
+            c.setUseCaches(false);
+            c.setRequestProperty("Accept","application/json");
+            c.setRequestProperty("Authorization","Bearer "+token);
+            c.setRequestProperty("X-StarMic-Version",Defaults.VERSION);
+            if (c.getResponseCode()!=200 || c.getContentLength()>32768) throw new IOException();
+            ByteArrayOutputStream body=new ByteArrayOutputStream();
+            try (InputStream in=c.getInputStream()) {
+                byte[] buffer=new byte[2048];
+                int n;
+                while ((n=in.read(buffer))!=-1) {
+                    if (closed || body.size()+n>32768) throw new IOException();
+                    body.write(buffer,0,n);
+                }
+            }
+            JSONObject data = new JSONObject(new String(body.toByteArray(),StandardCharsets.UTF_8));
+            Object bytes=data.get("size"), fmt=data.get("format");
+            if (!(bytes instanceof Integer || bytes instanceof Long)
+                    || !(fmt instanceof Integer || fmt instanceof Long)) throw new IOException();
+            long total=((Number)bytes).longValue();
+            format=((Number)fmt).longValue();
+            duration=Math.max(0,data.optLong("durationMs",0));
+            URL address=VideoPolicy.authorizedVideo(data.getString("url"),id,data.getString("id"),total,format);
+            if (closed) throw new IOException();
+            return new VideoStream(address,total);
+        } catch (Exception ignored) {
+            throw new IOException("Session unavailable");
+        } finally {
+            active=null;
+            c.disconnect();
+        }
+    }
+
     @Override public synchronized long getSize() throws IOException {
         if (closed) throw new IOException("Closed");
+        if (size<0 && online) {
+            stream=session();
+            size=stream.size;
+            if (closed) {
+                stream.close();
+                throw new IOException("Closed");
+            }
+        }
         if (size < 0) load(0);
         return size;
     }
@@ -32,6 +96,15 @@ final class VideoInput extends MediaDataSource {
             throw new IOException("Invalid read");
         if (length == 0) return 0;
         if (position >= getSize()) return -1;
+        if (online) {
+            try {
+                return stream.readAt(position,target,offset,length);
+            } catch (IOException | RuntimeException ignored) {
+                failed=true;
+                close();
+                throw new IOException("Playback interrupted");
+            }
+        }
         int done = 0;
         while (done < length && position < size) {
             long aligned = position - position % page.length;
@@ -84,9 +157,27 @@ final class VideoInput extends MediaDataSource {
         }
     }
 
+    String videoMime(String mime) {
+        if (mime==null) return null;
+        if (!online) return mime.startsWith("video/") ? mime : null;
+        return VideoPolicy.decoderMime(format,mime);
+    }
+
+    String failureCategory() {
+        if (stream==null) return "session";
+        if (stream.denied()) return "denied";
+        return failed ? "network" : "decoder";
+    }
+
+    long durationHint() { return duration; }
+
+    boolean failed() { return failed; }
+
     @Override public void close() {
         if (closed) return;
         closed = true;
+        VideoStream current=stream;
+        if (current!=null) current.close();
         HttpURLConnection c = active;
         if (c != null) new Thread(c::disconnect,"mv-stop").start();
     }

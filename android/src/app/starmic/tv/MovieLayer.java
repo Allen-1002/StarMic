@@ -23,6 +23,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
     private RoomClient owner;
     private RoomState latest;
     private Job job;
+    private String deniedClip, deniedEntry, deniedInstance;
 
     MovieLayer(Context context, Stage stage) {
         super(context);
@@ -37,6 +38,13 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         if (job != null && (owner!=client || state==null || !job.matches(state))) stop();
         latest = state;
         owner = client;
+        // A rejected grant remains closed across surface recreation, room
+        // refreshes and reconnects. Only a changed selection clears the latch.
+        if (state!=null && deniedClip!=null) {
+            if (state.mvOnline && deniedClip.equals(state.mv) && deniedEntry.equals(state.entry)
+                    && deniedInstance.equals(state.instance)) return;
+            deniedClip=deniedEntry=deniedInstance=null;
+        }
         if (state==null || client==null || state.mv.isEmpty() || !isAvailable()) return;
         if (job!=null) {
             job.update(state);
@@ -48,7 +56,18 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         decoder.execute(job);
     }
 
+    void retry() {
+        if (job==null || !stage.videoFailed || owner==null || latest==null || latest.mv.isEmpty()) return;
+        RoomClient current=owner;
+        RoomState selected=latest;
+        stop();
+        sync(current,selected);
+        stage.updateButtons();
+        stage.invalidate();
+    }
+
     void stop() {
+        stage.clearMovieFailure();
         latest = null;
         owner = null;
         if (job!=null) job.cancel();
@@ -80,11 +99,16 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture t) {
         if (job!=null) job.cancel();
         job=null;
+        stage.clearMovieFailure();
         setShown(false);
         return true;
     }
     @Override public void onSurfaceTextureUpdated(SurfaceTexture t) {
-        if (job!=null && job.hasFrame && !job.cancelled && job.texture==t) setShown(true);
+        if (job!=null && job.hasFrame && !job.cancelled && job.texture==t) {
+            setShown(true);
+            // A decoder output buffer alone does not prove a visible frame.
+            job.report("ready");
+        }
     }
 
     private final class Job implements Runnable {
@@ -95,6 +119,14 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         volatile boolean cancelled, hasFrame;
         volatile VideoInput input;
         float aspect;
+        boolean reported;
+
+        // Both callers run on the UI thread. Ignore superseded attempts.
+        void report(String result) {
+            if (reported || !state.mvOnline || cancelled || job!=this) return;
+            reported=true;
+            client.reportPicture(state.mv,state.entry,result);
+        }
 
         Job(RoomClient client, RoomState state, SurfaceTexture texture) {
             this.client=client;
@@ -102,7 +134,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
             this.texture=texture;
         }
         boolean matches(RoomState next) {
-            return state.mv.equals(next.mv) && state.entry.equals(next.entry)
+            return state.mvOnline==next.mvOnline && state.mv.equals(next.mv) && state.entry.equals(next.entry)
                     && state.instance.equals(next.instance);
         }
         void update(RoomState next) {
@@ -130,20 +162,23 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
             MediaCodec codec=null;
             Surface surface=null;
             try {
-                input=client.openVideo(state.mv);
+                input=client.openVideo(state.mv,state.mvOnline);
                 if (cancelled) return;
                 extractor.setDataSource(input);
                 MediaFormat format=null;
                 for (int i=0;i<extractor.getTrackCount();i++) {
                     MediaFormat candidate=extractor.getTrackFormat(i);
                     String mime=candidate.getString(MediaFormat.KEY_MIME);
-                    if (mime!=null && mime.startsWith("video/")) {
+                    String codecMime = input.videoMime(mime);
+                    if (codecMime!=null) {
                         extractor.selectTrack(i);
+                        candidate.setString(MediaFormat.KEY_MIME,codecMime);
                         format=candidate;
                         break;
                     }
                 }
-                if (format==null || cancelled) return;
+                if (cancelled) return;
+                if (format==null) throw new IOException("No picture");
                 int w=format.getInteger(MediaFormat.KEY_WIDTH), h=format.getInteger(MediaFormat.KEY_HEIGHT);
                 if (w<=0 || h<=0 || (long)w*h>4096L*2304) throw new IOException("Unsupported dimensions");
                 int rotate=format.containsKey(MediaFormat.KEY_ROTATION) ?
@@ -156,6 +191,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 });
                 long duration=format.containsKey(MediaFormat.KEY_DURATION)
                         ? format.getLong(MediaFormat.KEY_DURATION)/1000 : 0;
+                if (duration<=0) duration=input.durationHint();
                 if (cancelled) return;
                 surface=new Surface(texture);
                 codec=MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
@@ -163,7 +199,22 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 codec.start();
                 render(extractor,codec,duration);
             } catch (IOException | RuntimeException ignored) {
-                // An unavailable or unsupported picture must not affect the current song.
+                String category = input==null ? "failed" : input.failureCategory();
+                // Never log a provider URI. Keep a failed selection inert until
+                // the owner retries, turns it off, or a new track is selected.
+                post(() -> {
+                    if (job==this && !cancelled) {
+                        boolean denied = "denied".equals(category);
+                        if (denied) {
+                            deniedClip=state.mv;
+                            deniedEntry=state.entry;
+                            deniedInstance=state.instance;
+                        }
+                        report(category);
+                        setShown(false);
+                        stage.movieFailure(denied);
+                    }
+                });
             } catch (InterruptedException finished) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -172,6 +223,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 if (surface!=null) surface.release();
                 extractor.release();
                 if (input!=null) input.close();
+                input=null;
             }
         }
 
@@ -181,6 +233,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
             long seen = -1, lastOutput = SystemClock.elapsedRealtime();
             boolean exhausted=false, eos=false;
             while (!cancelled) {
+                if (input.failed()) throw new IOException("Video source failed");
                 long pos=target();
                 if (pos<0 || (duration>0 && pos>=duration)) {
                     if (hasFrame) clearFrame();
@@ -210,6 +263,8 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                         ByteBuffer dst=codec.getInputBuffer(i);
                         if (dst==null) throw new IOException("Missing input");
                         int size=source.readSampleData(dst,0);
+                        // Extractors can report a failed range read as ordinary EOS.
+                        if (input.failed()) throw new IOException("Video source failed");
                         if (size<0) {
                             codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             exhausted=true;

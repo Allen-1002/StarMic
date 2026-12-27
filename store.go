@@ -12,6 +12,7 @@ import (
 )
 
 type room struct {
+	videoRoom
 	tvVersion   string
 	mvChoices   map[string]bool
 	videoID     string

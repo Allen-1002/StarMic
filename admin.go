@@ -19,6 +19,7 @@ import (
 )
 
 type preferences struct {
+	OnlineMV  bool   `json:"onlineMV"`
 	MVEnabled bool   `json:"mvEnabled"`
 	Quality   string `json:"quality"`
 	Lyrics    string `json:"lyrics"`
@@ -58,7 +59,7 @@ func reportedVersion(r *http.Request) string {
 	return ""
 }
 func defaultPreferences() preferences {
-	return preferences{true, "auto", env("STARMIC_LYRICS", "qqmusic"), true, 100}
+	return preferences{OnlineMV: true, MVEnabled: true, Quality: "auto", Lyrics: env("STARMIC_LYRICS", "qqmusic"), AutoTV: true, Volume: 100}
 }
 func (h *hub) preferences() preferences {
 	if h.admin != nil {
@@ -186,7 +187,7 @@ func (h *hub) adminAPI(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "logout":
 	case "settings":
-		var settings preferences
+		settings := h.preferences()
 		if !readBody(w, r, &settings) {
 			return
 		}
@@ -303,5 +304,5 @@ func (h *hub) adminStatus(ctx context.Context) any {
 			}
 		}
 	}
-	return map[string]any{"version": version, "uptimeSec": int(time.Since(a.start).Seconds()), "cpuPercent": float64(int(cpu*10)) / 10, "memoryMB": mem, "qq": qq, "devices": devices, "settings": h.preferences(), "mvCount": h.mv.count(), "logs": logs, "update": a.updates.status()}
+	return map[string]any{"version": version, "uptimeSec": int(time.Since(a.start).Seconds()), "cpuPercent": float64(int(cpu*10)) / 10, "memoryMB": mem, "qq": qq, "devices": devices, "settings": h.preferences(), "mvCount": h.mv.count(), "mvSource": h.videoStatus(ctx), "logs": logs, "update": a.updates.status()}
 }

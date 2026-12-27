@@ -36,6 +36,7 @@ async function setup(browser, width, height) {
     cpuPercent: 4.74,
     memoryMB: 68,
     mvCount: 21,
+    mvSource: "ready",
     qq: "connected",
     devices: [
       {
@@ -212,6 +213,18 @@ async function flows(browser) {
   const f = await setup(browser, 390, 844);
   const { p, d, calls } = f;
   await login(f);
+  await waitText(p, "mvSource", "已就绪");
+  assert.equal(await p.locator("#mvCount").textContent(), "21");
+  assert.equal(
+    await p.isChecked("#onlineMV"),
+    true,
+    "online MV defaults on for older settings",
+  );
+  assert.ok((await p.locator("#deviceList").innerText()).includes("v1.0.8"));
+  await p.uncheck("#onlineMV");
+  await p.check("#onlineMV");
+  assert(await p.isDisabled("#save"), "default is not dirty");
+  await p.uncheck("#onlineMV");
   await p.selectOption("#quality", "720p");
   await p.selectOption("#lyrics", "qqmusic+lrclib");
   await p.uncheck("#autoTV");
@@ -228,15 +241,28 @@ async function flows(browser) {
   await p.waitForSelector("#save:disabled");
   assert.deepEqual(d.settings, {
     mvEnabled: true,
+    onlineMV: false,
     quality: "720p",
     lyrics: "qqmusic+lrclib",
     autoTV: false,
     volume: 42,
   });
+  await waitText(p, "mvSource", "已关闭");
   await p.uncheck("#mvEnabled");
+  assert(await p.isDisabled("#onlineMV"));
   assert(await p.isDisabled("#quality"));
   await p.click("#undo");
   assert(await p.isChecked("#mvEnabled"));
+  assert(!(await p.isChecked("#onlineMV")));
+  d.mvSource = "offline";
+  await p.check("#onlineMV");
+  await p.click("#save");
+  await waitText(p, "mvSource", "离线");
+  assert.equal(d.settings.onlineMV, true);
+  d.mvSource = "disabled";
+  await p.click("#refresh");
+  await waitText(p, "mvSource", "已关闭");
+  d.mvSource = "ready";
   await p.click("#check");
   await waitOn(p, "check");
   assert.equal(calls.filter((c) => c.op === "check").length, 2);

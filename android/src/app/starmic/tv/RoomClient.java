@@ -20,7 +20,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -49,6 +52,10 @@ final class RoomClient {
     private final ExecutorService writes = Executors.newSingleThreadExecutor();
     private final ExecutorService pairing = Executors.newSingleThreadExecutor();
     private final ExecutorService grants = Executors.newSingleThreadExecutor();
+    // Best-effort, bounded, independent from polling, commands, decoding and audio.
+    private final ExecutorService pictureReports = new ThreadPoolExecutor(0,1,15,TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(8), task -> new Thread(task,"starmic-picture-report"),
+            new ThreadPoolExecutor.DiscardPolicy());
     private final Set<HttpURLConnection> active = ConcurrentHashMap.newKeySet();
     private volatile String token;
     private volatile boolean closed;
@@ -254,9 +261,23 @@ final class RoomClient {
         }
     }
 
-    VideoInput openVideo(String id) {
+    VideoInput openVideo(String id, boolean online) {
         if (closed) throw new IllegalStateException("Room closed");
-        return new VideoInput(server,id,token);
+        return new VideoInput(server,id,token,online);
+    }
+
+    void reportPicture(String id,String entry,String result) {
+        if (closed || token.isEmpty() || !VideoPolicy.valid(id) || entry.isEmpty()) return;
+        pictureReports.execute(() -> {
+            if (closed) return;
+            try {
+                exchange("/api/tv/mv/"+id+"/report",
+                        new JSONObject().put("action",result).put("entryId",entry));
+            } catch (Exception ignored) {
+                // Older servers may not implement the endpoint. Never invalidate
+                // a room, log response details or retry a telemetry report.
+            }
+        });
     }
 
     void send(RoomState current, String action) {
@@ -319,6 +340,7 @@ final class RoomClient {
         writes.shutdownNow();
         pairing.shutdownNow();
         grants.shutdownNow();
+        pictureReports.shutdownNow();
         new Thread(() -> {
             for (HttpURLConnection c : active) c.disconnect();
         }, "tv-disconnect").start();

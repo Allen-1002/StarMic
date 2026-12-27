@@ -4,6 +4,8 @@ const icons = {
   timing:
     '<circle cx="12" cy="13" r="8.5"/><path d="M9 2h6m-3 7v4l3 2m4-8 2-2"/>',
   earlier: '<path d="M20 12H4m7-7-7 7 7 7"/>',
+  probe:
+    '<rect x="2" y="4" width="17" height="14" rx="3"/><path d="M8 8v6l5-3z" fill="currentColor"/><circle cx="17" cy="16" r="4" fill="#221d32"/><path d="m20 19 3 3"/>',
   film: '<rect x="2.5" y="4.5" rx="3" width="19" height="15"/><path d="M10 9v6l5-3z" fill="currentColor"/>',
   albums:
     '<path d="M7 3h10M5 7h14"/><rect x="3" y="11" width="18" height="10" rx="2"/><path d="m11 14 3 2-3 2Z"/>',
@@ -138,7 +140,7 @@ async function call(path, body, signal) {
   const timeout =
     body?.action === "addMany"
       ? 45000
-      : path.startsWith("/api/playlists")
+      : path.startsWith("/api/playlists") || path === "/api/mv/check"
         ? 25000
         : 12000;
   const timer = setTimeout(cancel, timeout);
@@ -389,7 +391,9 @@ function resetRoom() {
   setToken("");
   state = null;
   collection.reset();
-  resetLyricSync();
+  lyricTiming.clear();
+  movieTiming.clear();
+  clearProbes();
   resetSliders();
   queueKey = currentKey = "";
   activeLine = -2;
@@ -569,6 +573,70 @@ function empty(el, msg, symbol = "note", again = false) {
   }
   el.replaceChildren(box);
 }
+// A metadata check only changes the still-visible row. It must never enqueue
+// or persist a media ticket, nor affect a different room after reconnect.
+const probes = new Map();
+function clearProbes() {
+  for (const job of probes.values()) job.abort();
+  probes.clear();
+}
+function addSongButton(song, mv, alternate = false) {
+  const add = btn(
+    (mv ? "点播 MV " : "点歌 ") + song.title,
+    mv ? "film" : "add",
+  );
+  add.dataset.add = song.id;
+  add.dataset.usable = song.playable === true ? "1" : "0";
+  if (mv) {
+    add.dataset.mv = "true";
+    add.classList.add("mv-enqueue");
+    if (alternate) add.classList.add("alternate");
+  }
+  return add;
+}
+function probeButton(song) {
+  const probe = btn("查找 MV " + song.title, "probe");
+  probe.dataset.mvProbe = song.id;
+  probe.classList.add("mv-probe");
+  probe.onclick = async () => {
+    if (
+      !token ||
+      state?.mode !== "library" ||
+      probe.disabled ||
+      probes.has(song.id)
+    )
+      return;
+    const job = new AbortController();
+    probes.set(song.id, job);
+    updateAdds();
+    try {
+      const result = await call(
+        "/api/mv/check",
+        { id: song.id, requestId: uuid() },
+        job.signal,
+      );
+      if (probes.get(song.id) !== job || !probe.isConnected) return;
+      if (result.available !== true) {
+        if (probe.getClientRects().length) notice(result.reason || "暂无片源");
+        return;
+      }
+      const mv = addSongButton(song, true, true);
+      const focused = document.activeElement === probe;
+      probe.replaceWith(mv);
+      updateAdds();
+      if (focused && !mv.disabled) mv.focus({ preventScroll: true });
+    } catch (e) {
+      if (probes.get(song.id) === job && probe.getClientRects().length)
+        notice(e.message);
+    } finally {
+      if (probes.get(song.id) === job) {
+        probes.delete(song.id);
+        updateAdds();
+      }
+    }
+  };
+  return probe;
+}
 function row(song, index, queued, video = false) {
   const main = node("article", "row"),
     meta = node("div", "meta");
@@ -613,23 +681,16 @@ function row(song, index, queued, video = false) {
       main.append(tag);
     }
     if (video && !song.playable) {
-      main.append(node("span", "tag missing", "暂无片源"));
+      const reason = song.mvReason?.trim() || "暂无片源";
+      const badge = node("span", "tag missing", reason);
+      badge.title = reason;
+      main.append(badge);
     }
-    function addButton(mv) {
-      const label = mv ? "点播 MV " : "点歌 ";
-      const add = btn(label + song.title, mv ? "film" : "add");
-      add.dataset.add = song.id;
-      add.dataset.usable = song.playable === true ? "1" : "0";
-      if (mv) {
-        add.dataset.mv = "true";
-        add.classList.add("mv-enqueue");
-        if (!video) add.classList.add("alternate");
-      }
-      main.append(add);
-    }
-    if (!video) addButton(false);
+    if (!video) main.append(addSongButton(song, false));
     if (video || (state.mode === "library" && song.mvAvailable === true))
-      addButton(true);
+      main.append(addSongButton(song, true, !video));
+    else if (state.mode === "library" && song.mvProbe === true)
+      main.append(probeButton(song));
   }
   return main;
 }
@@ -641,6 +702,17 @@ function updateAdds() {
       .map((s) => String(s.id)),
   );
   collection.updateBatch();
+  for (const el of document.querySelectorAll("[data-mv-probe]")) {
+    const id = el.dataset.mvProbe,
+      busy = probes.has(id);
+    const disabled = busy || pending.has("add:" + id) || collection.adding();
+    if (el.hidden !== ids.has(id)) el.hidden = ids.has(id);
+    if (el.disabled !== disabled) el.disabled = disabled;
+    if (el.getAttribute("aria-busy") !== String(busy)) {
+      el.setAttribute("aria-busy", String(busy));
+      icon(el, busy ? "restart" : "probe");
+    }
+  }
   document
     .querySelectorAll("#results [data-add],#playlistSongs [data-add]")
     .forEach((el) => {
@@ -938,88 +1010,131 @@ $("findBacking").onclick = () => {
       .join("") + " 伴奏";
   void search();
 };
-// Only the server shifts line times. The remote previews those same lines and
-// serializes absolute offsets so repeated taps survive delayed HTTP replies.
+// The server owns both clocks. Send the newest absolute value in order, scoped
+// to a single entry and resource. A stale reply can never commit a queued tap
+// to the next song or a different MV.
 const lyricDialog = $("lyricDialog");
-let lyricEdit = null,
-  lyricTarget = "";
-function resetLyricSync() {
-  lyricEdit = null;
-  lyricTarget = "";
-  if (lyricDialog.open) lyricDialog.close();
-  $("lyricSync").hidden = true;
-  $("lyricPreview").textContent = "";
-  $("lyricError").hidden = true;
-}
-function desiredOffset() {
-  return lyricEdit?.value ?? state?.lyricOffsetMs ?? 0;
-}
-function lyricControls() {
-  const valid =
-    state?.mode === "library" && state.current?.entryId && state.lyrics?.length;
-  if (lyricTarget && (!valid || lyricTarget !== identity())) resetLyricSync();
-  if (!valid) return;
-  lyricTarget = identity();
-  const enabled = canQueue();
-  if (!enabled) lyricEdit = null;
-  const offset = desiredOffset();
-  const value =
-    (offset > 0 ? "提前 " : offset < 0 ? "延后 " : "") +
-    (Math.abs(offset) / 1000).toFixed(1) +
-    " 秒";
-  const opener = $("lyricSync");
-  opener.hidden = false;
-  opener.disabled = !enabled;
-  opener.classList.toggle("adjusted", offset !== 0);
-  opener.title = "歌词同步 · " + value;
-  if ($("lyricValue").textContent !== value)
-    $("lyricValue").textContent = value;
-  $("lyricEarlier").disabled = !enabled || offset >= 3000;
-  $("lyricLater").disabled = !enabled || offset <= -3000;
-  $("lyricReset").disabled = !enabled || offset === 0;
-}
-async function sendLyricOffset(edit) {
-  while (lyricEdit === edit && lyricTarget === identity() && canQueue()) {
-    const sent = edit.value;
-    const ok = await postCommand({
-      action: "lyricOffset",
-      lyricOffsetMs: sent,
-      entryId: edit.entryId,
-    });
-    if (lyricEdit !== edit) return;
-    if (edit.value !== sent) continue;
-    lyricEdit = null;
-    if (!ok && lyricDialog.open) {
-      $("lyricError").textContent = "调整失败，请重试";
-      $("lyricError").hidden = false;
+function makeTimingControl(prefix, limit, isActive, base, resource) {
+  const el = (name) => $(prefix + name);
+  const dialog = el("Dialog"),
+    opener = el("Sync"),
+    error = el("Error");
+  const action = prefix + "Offset",
+    field = action + "Ms";
+  const targetKey = () => JSON.stringify([identity(), resource()]);
+  const buttons = [
+    [el("Earlier"), 100],
+    [el("Later"), -100],
+    [el("Reset"), 0],
+  ];
+  if (prefix === "mv")
+    buttons.push([el("EarlierSecond"), 1000], [el("LaterSecond"), -1000]);
+  let pendingEdit = null,
+    target = "";
+  function clear() {
+    pendingEdit = null;
+    target = "";
+    if (dialog.open) dialog.close();
+    opener.hidden = true;
+    if (prefix === "lyric") $("lyricPreview").textContent = "";
+    error.hidden = true;
+  }
+  function currentValue() {
+    return pendingEdit?.value ?? state?.[field] ?? base();
+  }
+  function renderTiming() {
+    const valid =
+      state?.mode === "library" && state.current?.entryId && isActive();
+    if (target && (!valid || target !== targetKey())) clear();
+    if (!valid) return;
+    target = targetKey();
+    const enabled = canQueue();
+    if (!enabled) pendingEdit = null;
+    const offset = currentValue();
+    const seconds = (Math.abs(offset) / 1000).toFixed(
+      offset % 100 === 0 ? 1 : 3,
+    );
+    const value =
+      (offset > 0 ? "提前 " : offset < 0 ? "延后 " : "") + seconds + " 秒";
+    opener.hidden = false;
+    opener.disabled = !enabled;
+    opener.classList.toggle("adjusted", offset !== base());
+    opener.title = opener.textContent.trim() + " · " + value;
+    if (el("Value").textContent !== value) el("Value").textContent = value;
+    for (const [button, delta] of buttons) {
+      button.disabled =
+        !enabled ||
+        (delta > 0
+          ? offset >= limit
+          : delta < 0
+            ? offset <= -limit
+            : offset === base());
     }
-    lyricControls();
   }
-}
-function adjustLyrics(delta) {
-  if (!lyricDialog.open || lyricTarget !== identity() || !canQueue()) return;
-  const value =
-    delta === 0 ? 0 : Math.max(-3000, Math.min(3000, desiredOffset() + delta));
-  if (value === desiredOffset()) return;
-  $("lyricError").hidden = true;
-  if (lyricEdit) lyricEdit.value = value;
-  else {
-    lyricEdit = { value, entryId: state.current.entryId };
-    void sendLyricOffset(lyricEdit);
+  async function sendOffset(edit) {
+    while (pendingEdit === edit && target === targetKey() && canQueue()) {
+      const sent = edit.value;
+      const ok = await postCommand({
+        action,
+        [field]: sent,
+        entryId: edit.entryId,
+      });
+      if (pendingEdit !== edit) return;
+      if (edit.value !== sent) continue;
+      pendingEdit = null;
+      if (!ok && dialog.open) {
+        error.textContent = "调整失败，请重试";
+        error.hidden = false;
+      }
+      renderTiming();
+    }
   }
-  lyricControls();
+  function adjust(delta) {
+    if (!dialog.open || target !== targetKey() || !canQueue()) return;
+    // A local MV can have a precise nonstandard initial offset. Only reset
+    // restores that exact value; a manual step is always quantized to 100 ms.
+    const value =
+      delta === 0
+        ? base()
+        : Math.max(
+            -limit,
+            Math.min(limit, Math.round((currentValue() + delta) / 100) * 100),
+          );
+    if (value === currentValue()) return;
+    error.hidden = true;
+    if (pendingEdit) pendingEdit.value = value;
+    else {
+      pendingEdit = { value, entryId: state.current.entryId };
+      void sendOffset(pendingEdit);
+    }
+    renderTiming();
+  }
+  opener.onclick = () => {
+    if (!target || !canQueue()) return;
+    error.hidden = true;
+    if (prefix === "lyric")
+      $("lyricPreview").textContent =
+        $("line").textContent || $("nextLine").textContent;
+    dialog.showModal();
+  };
+  el("Close").onclick = () => dialog.close();
+  for (const [button, delta] of buttons) button.onclick = () => adjust(delta);
+  return { clear, render: renderTiming };
 }
-$("lyricSync").onclick = () => {
-  if (!lyricTarget || !canQueue()) return;
-  $("lyricError").hidden = true;
-  $("lyricPreview").textContent =
-    $("line").textContent || $("nextLine").textContent;
-  lyricDialog.showModal();
-};
-$("lyricClose").onclick = () => lyricDialog.close();
-$("lyricEarlier").onclick = () => adjustLyrics(100);
-$("lyricLater").onclick = () => adjustLyrics(-100);
-$("lyricReset").onclick = () => adjustLyrics(0);
+const lyricTiming = makeTimingControl(
+  "lyric",
+  3000,
+  () => state.lyrics?.length,
+  () => 0,
+  () => null,
+);
+const movieTiming = makeTimingControl(
+  "mv",
+  30000,
+  () => !!state.mv,
+  () => state.mvBaseOffsetMs ?? 0,
+  () => state.mv,
+);
 function clock() {
   if (!state?.current || document.hidden || $("timebar").hidden) return;
   const stopped =
@@ -1072,6 +1187,7 @@ function render(d) {
     prev?.mode !== d.mode ||
     (library && prev?.providerLabel !== d.providerLabel);
   if (sourceChanged) {
+    clearProbes();
     $("searchKind").hidden = !library;
     setSearchKind(false);
     collection.source(library && d.providerLabel?.trim() === "QQ 音乐");
@@ -1130,13 +1246,18 @@ function render(d) {
       $("miniArt").append(cover(current));
     }
   }
-  lyricControls();
+  lyricTiming.render();
+  movieTiming.render();
+  if (library && d.mvStatus && d.mvStatus !== prev?.mvStatus)
+    notice(d.mvStatus);
   const live = d.connected && canQueue(d);
   const videoToggle = $("toggleMV"),
     canMV = library && current?.mvAvailable === true;
   videoToggle.hidden = !canMV;
   videoToggle.disabled = !canMV || !live;
   const on = canMV && !!d.mv;
+  const mvLabel = on && d.mvOnline ? "在线 MV" : "MV";
+  if ($("mvLabel").textContent !== mvLabel) $("mvLabel").textContent = mvLabel;
   if (videoToggle.getAttribute("aria-pressed") !== String(on)) {
     videoToggle.setAttribute("aria-pressed", String(on));
     videoToggle.setAttribute("aria-label", on ? "关闭 MV" : "开启 MV");
@@ -1216,7 +1337,9 @@ async function postCommand(payload) {
     });
     if (before !== epoch) return;
     render(d);
-    if (payload.id) notice("已点歌");
+    // Preserve a server-reported fallback over the generic enqueue toast.
+    if (payload.mv && state?.mvStatus) notice(state.mvStatus);
+    else if (payload.id) notice("已点歌");
     else if (payload.action === "top") notice("已置顶");
     else if (payload.action === "remove") notice("已移除");
     else if (payload.action === "addMany") notice("已加入待唱列表");

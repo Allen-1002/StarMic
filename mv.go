@@ -485,6 +485,7 @@ func (p *maPlayer) searchMV(ctx context.Context, word string, page int) (Results
 	}()
 	tracks, trackErr := p.search(ctx, word, page)
 	info := <-metadata
+	p.matchResults(ctx, &tracks, &info.value)
 	out := combineMVResults(tracks, info.value)
 	if len(out.Songs) == 0 && info.err != nil && (trackErr != nil || p.h.mv.count() == 0) {
 		return out, info.err

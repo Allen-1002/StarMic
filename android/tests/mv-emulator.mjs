@@ -6,18 +6,23 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {setTimeout as wait} from 'node:timers/promises';
 const serial=process.argv[2]||'emulator-5644';
+const mock=process.argv[3]==='--fixture';
+const hevc=process.argv.includes('--hevc');
+if(hevc)assert.ok(mock,'HEVC must use the isolated fixture transport');
+const apk=mock?'build/StarMic-TV-fixture.apk':'build/StarMic-TV-emulator.apk';
+if(mock)assert.equal(execFileSync('unzip',['-p',apk,'res/raw/fixture_transport.txt']).toString(),'synthetic-loopback');
 assert.match(serial,/^emulator-\d+$/);
 const pkg='app.starmic.tv';
 const adb=(...args)=>execFileSync('adb',['-s',serial,...args],{maxBuffer:12*1024*1024});
 assert.equal(adb('shell','getprop','ro.boot.qemu.avd_name').toString().trim(),'StarMicMV');
 const keys=(...codes)=>adb('shell','input','keyevent',...codes.map(String));
-const snap=name=>writeFileSync('build/mv-'+name+'.png',adb('exec-out','screencap','-p'));
-const token=randomUUID(), clip=readFileSync('build/clock.mp4'), id='a01b23c45d67890ef1234567';
+const snap=name=>writeFileSync((hevc?'build/connected-hevc-':mock?'build/connected-':'build/mv-')+name+'.png',adb('exec-out','screencap','-p'));
+const token=randomUUID(), clip=readFileSync(hevc?'build/clock-hevc.mp4':'build/clock.mp4'), id='a01b23c45d67890ef1234567';
 const redirect='112233445566778899aabbcc',broken='0123456789abcdef01234567';
 const room={version:1,mode:'library',connected:true,outputReady:true,queue:[{title:'下一项测试'}],
     paused:true,vocal:true,volume:71,sourceStatus:'就绪',providerLabel:'星麦测试',
     canReduce:true,hasPrevious:true,canSeek:true,positionMs:4400,instance:'test',
-    mv:id,mvOffsetMs:2400,
+    mv:mock?'':id,mvOnline:mock,mvOffsetMs:2400,
     current:{id:'test',entryId:'one',title:'晨曦越过山谷',artist:'星麦',durationMs:90000,mvAvailable:true},
     lyrics:[{atMs:0,text:'云的边缘渐渐亮了起来'},{atMs:6800,text:'日光落在这片山谷里'},{atMs:14700,text:'天空被染成橘色'}]};
 let epoch=Date.now();
@@ -26,12 +31,38 @@ const patch=values=>{Object.assign(room,state(),values);room.version++;epoch=Dat
 const pairing={code:'123456',expiresIn:250,joinUrl:'http://127.0.0.1',demoEnabled:false};
 const png='iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAAAAACPAi4CAAAAOklEQVR4nO3OsQkAMAwDQe+/dNK7S2FiwakVHF/VdtpefwAAkAsEJgMAgCFgXxEAAPgFBCYDAIAZ4ALbnvhqb5jW6AAAAABJRU5ErkJggg==';
 let ranges=0,control=0,audio=0,redirects=0,failures=0,forbidden=0;
-const versions=new Set();
+const versions=new Set(),reports=[];
+let behavior='normal',sessions=0,publicReads=0,sessionDelay=false;
+const provider=createServer((req,res)=>{
+    assert.equal(req.url,'/clock');
+    for(const header of ['authorization','cookie','referer','x-starmic-version','proxy-authorization','origin'])
+        assert.ok(req.headers[header]===undefined,'unexpected provider header '+header);
+    publicReads++;
+    const match=/^bytes=(\d+)-(\d+)$/.exec(req.headers.range||'');
+    assert.ok(match);ranges++;
+    let start=Number(match[1]),end=Number(match[2]);
+    assert.ok(start>=0&&end>=start&&end<clip.length&&end-start+1<=1024*1024);
+    if(behavior==='denied'||behavior==='unauthorized'){
+        res.writeHead(behavior==='denied'?403:401);return res.end();
+    }
+    if(behavior==='redirect'){
+        redirects++;res.writeHead(302,{Location:'http://127.0.0.1:19322/other'});return res.end();
+    }
+    if(behavior==='ignored-range'){
+        failures++;res.writeHead(200,{'Content-Type':'video/mp4','Content-Length':clip.length});return res.end();
+    }
+    if(behavior==='partial')end=Math.min(end,start+49151);
+    const total=behavior==='bad-total'?clip.length-1:clip.length;
+    const slice=clip.subarray(start,end+1);
+    res.writeHead(206,{'Content-Type':hevc?'binary/octet-stream':'application/octet-stream','Content-Length':slice.length,
+        'Content-Range':'bytes '+start+'-'+end+'/'+total});
+    res.end(slice);
+});
 const server=createServer(async(req,res)=>{
     const reply=v=>res.end(JSON.stringify(v));
     const {pathname:path,searchParams}=new URL(req.url,'http://localhost');
     assert.ok(!req.url.includes(token));
-    assert.equal(req.headers['x-starmic-version'],'0.7.1');
+    assert.equal(req.headers['x-starmic-version'],'0.8.0');
     versions.add(path.startsWith('/api/tv/mv/')?'mv':path);
     if(path==='/api/tv')return reply({...pairing,token,state:state()});
     if(path==='/api/tv/update'){assert.ok(!req.headers.authorization);res.writeHead(404);return res.end();}
@@ -54,6 +85,46 @@ const server=createServer(async(req,res)=>{
         assert.match(cmd.requestId,/^[a-f0-9-]{36}$/);
         control++;patch({mv:room.mv?'':id});return reply(state());
     }
+    if(path.startsWith('/api/tv/mv/') && path.endsWith('/report')){
+        assert.ok(mock,'local clips must not report');
+        assert.equal(req.method,'POST');
+        assert.equal(req.url,path);
+        const match=/^\/api\/tv\/mv\/([a-f0-9]{24})\/report$/.exec(path);
+        assert.ok(match);
+        let raw='';for await(const c of req)raw+=c;
+        const data=JSON.parse(raw);
+        assert.deepEqual(Object.keys(data).sort(),['action','entryId']);
+        assert.equal(data.entryId,'one');
+        assert.ok(['ready','network','session','decoder','failed','denied'].includes(data.action));
+        reports.push([match[1],data.action]);
+        // Older/redirecting servers must not invalidate the active room or
+        // forward an authorization header outside the selected NAS.
+        if(reports.length===1){res.writeHead(401);return res.end()}
+        if(reports.length===2){
+            res.writeHead(307,{Location:'http://127.0.0.1:19322/other'});return res.end();
+        }
+        return reply({ok:true});
+    }
+    if(mock&&path.startsWith('/api/tv/mv/')&&path.endsWith('/session')){
+        assert.equal(req.method,'GET');
+        assert.equal(path,'/api/tv/mv/'+room.mv+'/session');
+        assert.ok(!req.url.includes('?'));
+        sessions++;
+        const requested=room.mv;
+        if(hevc&&sessions===1)await wait(7100);
+
+        if(behavior==='slow'){
+            sessionDelay=true;
+            await wait(2500);sessionDelay=false;
+        }
+        if(behavior==='nas-redirect'){
+            res.writeHead(307,{Location:'http://127.0.0.1:19322/other'});return res.end();
+        }
+        return reply({url:'https://synthetic.fixture.qq.com/clip.mp4?test=fixture-only',
+            id:behavior==='wrong-id'?'bad':requested,size:behavior==='bad-size'?0:clip.length,
+            durationMs:22000,format:behavior==='wrong-codec'?(hevc?264:265):(hevc?265:264),quality:'432p'});
+    }
+    assert.ok(!mock,'online selections must not fall back to the NAS media route');
     if(path==='/api/tv/mv/'+redirect){
         redirects++;res.writeHead(302,{Location:'http://127.0.0.1:19322/other'});return res.end();
     }
@@ -101,15 +172,24 @@ const until=async(fn,msg)=>{
 function near(t){const f=media();return f.time!==null&&Math.abs(f.time-t)<180;}
 await new Promise(done=>server.listen(19357,'127.0.0.1',done));
 await new Promise(done=>trap.listen(19358,'127.0.0.1',done));
+if(mock)await new Promise(done=>provider.listen(19359,'127.0.0.1',done));
 try{
+    if(mock)adb('reverse','tcp:19323','tcp:19359');
     adb('reverse','tcp:19321','tcp:19357');
     adb('reverse','tcp:19322','tcp:19358');
-    adb('install','-r','build/StarMic-TV-emulator.apk');
+    adb('install','-r',apk);
     adb('shell','pm','clear',pkg);
     adb('shell','am','start','-W','-n',pkg+'/.MainActivity');
-    await wait(1900);snap('first');
+    await wait(1400);
+    if(mock){
+        assert.equal(sessions,0);assert.equal(publicReads,0);
+        patch({mv:id});
+        if(hevc){await wait(7000);assert.equal(reports.length,0,'no report before the decoder starts');}
+    }
+    await wait(1000);snap('first');
     await until(()=>near(6800),'initial paused frame');snap('paused');
     await wait(500);assert.ok(near(6800));
+    if(mock)assert.deepEqual(reports,[[id,'ready']]);
     assert.ok(media().lyric.every(n=>n>1200),'expected text on both sides of the center line');
     console.log('Paused initial frame and positive offset verified',media());
     patch({positionMs:15000,mvOffsetMs:-2000});
@@ -120,7 +200,10 @@ try{
     patch({positionMs:3000,mvOffsetMs:0,paused:false});
     await until(()=>media().time!==null,'resume');
     await wait(5400);
-    const f=media();assert.ok(f.time!==null&&Math.abs(f.time-state().positionMs)<650,JSON.stringify(f));
+    // Compare to the beginning of the raw 8 MiB ADB capture, not to the time
+    // after its transfer and pixel scan have completed on the host.
+    const expected=state().positionMs;
+    const f=media();assert.ok(f.time!==null&&Math.abs(f.time-expected)<650,JSON.stringify({expected,f}));
     assert.ok(f.controls<40);snap('immersive');
     console.log('Moving video synchronized after resume and controls hidden',f);
     patch({paused:true,positionMs:8800});
@@ -135,17 +218,77 @@ try{
     await until(()=>media().time===null,'end of video');
     patch({positionMs:9100});
     await until(()=>near(9100),'seek back into clip');
+    if(mock)behavior='redirect';
     patch({mv:redirect});
     await until(()=>redirects>0&&media().time===null,'reject redirect');
+    if(mock)behavior='ignored-range';
     patch({mv:broken});
     await until(()=>failures>0&&media().time===null,'invalid video');
+    if(mock){
+        await wait(950);snap('blocked');
+        assert.deepEqual(reports,[[id,'ready'],[id,'ready'],[redirect,'network'],[broken,'network']]);
+        const stopped=sessions;
+        patch({volume:75});await wait(400);
+        assert.equal(sessions,stopped,'do not retry failed sessions on unrelated updates');
+        behavior='partial';
+        keys(22,23);
+        await until(()=>sessions>stopped&&near(9100),'manual retry with short 206 ranges');
+        snap('retry');
+        assert.equal(control,2,'retry must not toggle off the server selection');
+        const before=publicReads;
+        for (const [i,kind] of ['wrong-id','bad-size','nas-redirect'].entries()) {
+            behavior=kind;const n=sessions;patch({mv:String(i+4).repeat(24)});
+            await until(()=>sessions>n,'metadata validation '+kind);
+            await until(()=>reports.length>=6+i,'report for '+kind);assert.equal(publicReads,before);
+        }
+        behavior='bad-total';patch({mv:'7'.repeat(24)});
+        await until(()=>publicReads>before,'mismatched range size');await wait(400);
+        assert.equal(media().time,null);
+        await until(()=>reports.length===9,'reported inconsistent length');
+        behavior='wrong-codec';patch({mv:'9'.repeat(24)});
+        await until(()=>reports.length===10,'reported incompatible codec');
+        assert.equal(media().time,null);
+        for (const [i,kind] of ['denied','unauthorized'].entries()){
+            const prior=publicReads,starts=sessions,failCount=reports.length;
+            behavior=kind;
+            const refused=(i?'b':'a').repeat(24);
+            patch({mv:refused});
+            await until(()=>reports.length>failCount,'reported '+kind);
+            assert.deepEqual(reports.at(-1),[refused,'denied']);
+            await wait(350);snap(kind);
+            assert.equal(media().time,null);
+            patch({volume:64+i});
+            await wait(1250);
+            assert.equal(publicReads,prior+1,'must not retry a refused media request');
+            assert.equal(sessions,starts+1,'must not renew a denied grant');
+            assert.equal(reports.length,failCount+1);
+            assert.equal(audio,1);
+        }
+        console.log('Provider 403/401 stop after one attempt, preserve lyrics and room, no retry or alternate URL.');
+        behavior='slow';patch({mv:'8'.repeat(24)});
+        await until(()=>sessionDelay,'slow request');
+        keys(22,22,22,22,23);
+        await until(()=>control===3,'switch off while loading');
+        assert.ok(sessionDelay,'controls blocked by media request');
+        const previous=publicReads;
+        await wait(2700);
+        assert.equal(publicReads,previous,'canceled session must not start video');
+        assert.deepEqual(reports,[[id,'ready'],[id,'ready'],[redirect,'network'],[broken,'network'],
+            [broken,'ready'],['4'.repeat(24),'session'],['5'.repeat(24),'session'],['6'.repeat(24),'session'],
+            ['7'.repeat(24),'network'],['9'.repeat(24),'decoder'],
+            ['a'.repeat(24),'denied'],['b'.repeat(24),'denied']]);
+        console.log('Exactly one first-frame or terminal-error report per uncancelled attempt. Older-server failures isolated.');
+        console.log('Unselected idle, session binding, no credentials forwarded, manual retry, small 206 windows and cancellation passed.');
+    }
     patch({mv:'not-an-id'});await wait(650);snap('failure');
-    assert.equal(media().time,null);assert.equal(forbidden,0);assert.equal(audio,1);assert.equal(control,2);
+    assert.equal(media().time,null);assert.equal(forbidden,0);assert.equal(audio,1);assert.equal(control,mock?3:2);
+    if(!mock)assert.equal(reports.length,0);
     for(const path of ['/api/tv','/api/tv/qr','/api/state','/api/tv/audio','/api/control','mv'])
         assert.ok(versions.has(path),path);
     console.log('Invalid media, end, re-entry, redirect isolation and version headers verified. Range requests:',ranges);
 }finally{
     server.closeAllConnections();server.close();trap.closeAllConnections();trap.close();
+    if(mock){provider.closeAllConnections();provider.close();adb('reverse','--remove','tcp:19323');}
     adb('shell','am','force-stop',pkg);
     adb('shell','pm','clear',pkg);
     adb('reverse','--remove','tcp:19321');

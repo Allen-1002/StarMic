@@ -57,9 +57,28 @@ services:
     volumes:
       - ./word_timing.py:/word_timing.py:ro
       - ./sync/words:/words
+  video-session:
+    image: starmic-library:2.11.2
+    pull_policy: never
+    container_name: starmic-video-session
+    entrypoint: ["/app/venv/bin/python", "-IB", "/video_session.py"]
+    restart: unless-stopped
+    user: "${STARMIC_UID:?Set STARMIC_UID}:${STARMIC_GID:?Set STARMIC_GID}"
+    working_dir: /tmp
+    environment:
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=24m"]
+    volumes:
+      - ./video_session.py:/video_session.py:ro
+      - ./sync/video:/video
   starmic:
     build: .
-    image: starmic:0.7.2
+    image: starmic:0.8.0
     container_name: starmic
     depends_on: [library]
     restart: unless-stopped
@@ -85,6 +104,7 @@ services:
       STARMIC_SUPERVISE: "1"
       STARMIC_RELEASE_DIR: "/data/releases"
       STARMIC_UPDATE_DIR: "/updates"
+      STARMIC_VIDEO_SOCKET: "/sync/video/session.sock"
       STARMIC_SYNC_SOCKET: "/sync/playlist.sock"
       STARMIC_DEMO: "0"
       GOMEMLIMIT: "96MiB"

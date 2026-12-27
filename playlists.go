@@ -125,6 +125,9 @@ func (p *maPlayer) lists(ctx context.Context, key string, page int, refresh bool
 		return nil, err
 	}
 	result := Results{Songs: []Song{}, HasMore: len(raw) > size}
+	p.h.mu.Lock()
+	probe := p.canProbeLocked()
+	p.h.mu.Unlock()
 	p.searchMu.Lock()
 	defer p.searchMu.Unlock()
 	if p.playlists[key].source != source {
@@ -155,7 +158,7 @@ func (p *maPlayer) lists(ctx context.Context, key string, page int, refresh bool
 			if track.ID != "" && (track.Provider == source || track.Provider == p.m.domain) && len(item) <= 8192 && len(track.Links) > 0 {
 				tk.track = item
 			}
-			p.tickets[song.ID] = tk
+			p.ticketVideo(&song, &track, tk, probe)
 		}
 		result.Songs = append(result.Songs, song)
 	}

@@ -2161,7 +2161,7 @@ dialog::backdrop {
 .artist-line #currentArtist {
   min-width: 0;
 }
-#lyricSync {
+:is(#lyricSync, #mvSync) {
   flex: none;
   min-height: 34px;
   margin-top: 6px;
@@ -2174,17 +2174,17 @@ dialog::backdrop {
   gap: 5px;
   color: #d7cde4;
 }
-#lyricSync svg {
+:is(#lyricSync, #mvSync) svg {
   width: 17px;
   height: 17px;
 }
-#lyricSync.adjusted,
-#lyricSync:enabled:hover {
+:is(#lyricSync, #mvSync).adjusted,
+:is(#lyricSync, #mvSync):enabled:hover {
   background: #ffac8b12;
   color: #ffc5ac;
   border-color: #ffb69c4d;
 }
-#lyricDialog {
+:is(#lyricDialog, #mvDialog) {
   width: min(376px, 91vw);
   max-height: 90dvh;
   padding: 18px 23px 24px;
@@ -2193,7 +2193,7 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 .lyric-heading,
-#lyricHeading,
+:is(#lyricHeading, #mvHeading),
 .lyric-options {
   display: flex;
   align-items: center;
@@ -2202,14 +2202,14 @@ dialog::backdrop {
   justify-content: space-between;
   margin-right: -8px;
 }
-#lyricHeading {
+:is(#lyricHeading, #mvHeading) {
   gap: 9px;
   font-size: 20px;
 }
-#lyricHeading svg {
+:is(#lyricHeading, #mvHeading) svg {
   color: var(--accent);
 }
-#lyricClose {
+:is(#lyricClose, #mvClose) {
   color: var(--muted);
 }
 #lyricPreview {
@@ -2223,7 +2223,7 @@ dialog::backdrop {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-#lyricValue {
+:is(#lyricValue, #mvValue) {
   display: block;
   color: #ffbf9e;
   font-variant-numeric: tabular-nums;
@@ -2257,25 +2257,102 @@ dialog::backdrop {
   color: var(--muted);
   flex: 0.75;
 }
-#lyricError {
+:is(#lyricError, #mvError) {
   margin-top: 14px;
   color: #ffb393;
 }
 @media (max-width: 360px), (max-height: 540px) {
-  #lyricDialog {
+  :is(#lyricDialog, #mvDialog) {
     padding: 12px 16px 18px;
   }
   .lyric-options {
     gap: 6px;
   }
-  #lyricSync {
+  :is(#lyricSync, #mvSync) {
     min-height: 30px;
     margin-top: 2px;
   }
   #lyricPreview {
     margin-top: 8px;
   }
-  #lyricValue {
+  :is(#lyricValue, #mvValue) {
     margin-bottom: 12px;
+  }
+}
+
+#toggleMV {
+  white-space: nowrap;
+}
+#mvSync {
+  color: #e0cbff;
+}
+#mvSync.adjusted {
+  color: #ffccaf;
+}
+#mvValue {
+  margin: 18px 0;
+}
+#mvDialog .lyric-options + .lyric-options {
+  margin-top: 9px;
+}
+#mvReset {
+  min-height: 44px;
+  margin-top: 12px;
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+}
+#mvReset svg {
+  width: 17px;
+  height: 17px;
+}
+.row .mv-probe {
+  color: #d4bff1;
+  background: #bd9cf908;
+  border: 1px dashed #cfabff52;
+  margin-inline-start: -7px;
+}
+.row .mv-probe:enabled:hover {
+  background: #be9dff25;
+}
+.row .mv-probe[aria-busy="true"] svg {
+  animation: refresh-spin 1s linear infinite;
+}
+.row .tag.missing {
+  max-width: 36%;
+  font-size: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex: none;
+  text-align: center;
+}
+@media (max-width: 400px),
+  (min-width: 761px) and (max-width: 1060px),
+  (max-height: 540px) {
+  .artist-line {
+    gap: 6px;
+  }
+  :is(#lyricSync, #mvSync) {
+    padding-inline: 8px;
+  }
+  .artist-line:has(#mvSync:not([hidden])):has(#lyricSync:not([hidden]))
+    [data-icon] {
+    display: none;
+  }
+}
+@media (max-width: 360px), (max-height: 540px) {
+  #mvValue {
+    margin: 6px 0 12px;
+  }
+  #mvDialog .lyric-options button {
+    min-height: 43px;
+    font-size: 15px;
+    gap: 4px;
+  }
+  #mvDialog .lyric-options svg {
+    width: 15px;
+  }
+  #mvReset {
+    margin-top: 8px;
   }
 }

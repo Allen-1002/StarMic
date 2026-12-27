@@ -215,7 +215,7 @@
                 hidden
                 disabled
               >
-                <span data-icon="film"></span>MV
+                <span data-icon="film"></span><span id="mvLabel">MV</span>
               </button>
             </div>
             <div class="artist-line">
@@ -228,6 +228,15 @@
                 hidden
               >
                 <span data-icon="timing"></span>歌词同步
+              </button>
+              <button
+                type="button"
+                id="mvSync"
+                aria-haspopup="dialog"
+                aria-controls="mvDialog"
+                hidden
+              >
+                <span data-icon="film"></span>画面同步
               </button>
             </div>
           </div>
@@ -361,6 +370,39 @@
         </button>
       </div>
       <div id="lyricError" role="alert" hidden></div>
+    </dialog>
+    <dialog id="mvDialog" aria-labelledby="mvHeading">
+      <div class="lyric-heading">
+        <h2 id="mvHeading"><span data-icon="film"></span>画面同步</h2>
+        <button
+          type="button"
+          id="mvClose"
+          class="icon"
+          aria-label="关闭"
+          data-icon="close"
+        ></button>
+      </div>
+      <output id="mvValue" aria-live="polite">0.0 秒</output>
+      <div class="lyric-options">
+        <button id="mvEarlier" type="button">
+          <span data-icon="earlier"></span>提前 0.1 秒
+        </button>
+        <button id="mvLater" type="button">
+          延后 0.1 秒<span data-icon="arrow"></span>
+        </button>
+      </div>
+      <div class="lyric-options">
+        <button id="mvEarlierSecond" type="button">
+          <span data-icon="earlier"></span>提前 1 秒
+        </button>
+        <button id="mvLaterSecond" type="button">
+          延后 1 秒<span data-icon="arrow"></span>
+        </button>
+      </div>
+      <button id="mvReset" type="button">
+        <span data-icon="restart"></span>重置
+      </button>
+      <div id="mvError" role="alert" hidden></div>
     </dialog>
     <dialog id="inviteDialog" aria-labelledby="inviteTitle">
       <div class="qr-head">

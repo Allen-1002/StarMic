@@ -46,6 +46,9 @@ func (h *hub) routes(files fs.FS, stage fs.FS, apk string) http.Handler {
 	m.HandleFunc("GET /api/admin/", h.adminAPI)
 	m.HandleFunc("POST /api/admin/", h.adminAPI)
 	m.HandleFunc("GET /api/tv/mv/{id}", h.authed)
+	m.HandleFunc("GET /api/tv/mv/{id}/session", h.authed)
+	m.HandleFunc("POST /api/tv/mv/{id}/report", h.authed)
+	m.HandleFunc("POST /api/mv/check", h.authed)
 	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/", http.StatusTemporaryRedirect)
 	})
@@ -222,7 +225,32 @@ func (h *hub) authed(w http.ResponseWriter, r *http.Request) {
 		defer func() { h.mu.Lock(); h.writing--; h.mu.Unlock() }()
 	}
 	if id := r.PathValue("id"); id != "" {
-		allowed := a.tv && room.State.MV == id && room.State.Current != nil && h.preferences().MVEnabled
+		if strings.HasSuffix(path, "/report") {
+			if !h.take("mv-report:"+key, 48, now) {
+				h.mu.Unlock()
+				fail(w, 429, "请求频繁")
+				return
+			}
+			accepted := h.movieReportLocked(room, id, op)
+			h.mu.Unlock()
+			if !accepted {
+				fail(w, 409, "画面已切换")
+				return
+			}
+			reply(w, map[string]bool{"ok": true})
+			return
+		}
+		if strings.HasSuffix(path, "/session") {
+			if !h.take("mv-session:"+key, 16, now) {
+				h.mu.Unlock()
+				fail(w, 429, "请求频繁")
+				return
+			}
+			h.mu.Unlock()
+			h.serveVideoSession(w, r, key, id)
+			return
+		}
+		allowed := a.tv && !room.State.MVOnline && room.State.Connected && room.State.OutputReady && room.State.MV == id && room.State.Current != nil && h.preferences().MVEnabled
 		h.mu.Unlock()
 		if !allowed {
 			http.NotFound(w, r)
@@ -245,6 +273,20 @@ func (h *hub) authed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
+	case "/api/mv/check":
+		if !h.take("mv-check:"+room.ID, 45, now) {
+			h.mu.Unlock()
+			fail(w, 429, "查询频繁")
+			return
+		}
+		p := room.player
+		h.mu.Unlock()
+		if p == nil || op.ID == "" || len(op.ID) > 64 || op.RequestID == "" {
+			fail(w, 400, "请重新选择歌曲")
+			return
+		}
+		ok, reason := p.checkVideo(r.Context(), op.ID)
+		reply(w, map[string]any{"available": ok, "reason": reason})
 	case "/api/tv/connect":
 		if h.library == nil || h.library.domain != "qqmusic" || room.State.Mode != libraryMode {
 			h.mu.Unlock()
@@ -306,7 +348,7 @@ func (h *hub) authed(w http.ResponseWriter, r *http.Request) {
 			}
 			h.mu.Lock()
 			now = time.Now().UnixMilli()
-			if now >= a.expires {
+			if live, ok := h.sessions[key]; !ok || live.room != room || live.tv != a.tv || now >= live.expires {
 				h.mu.Unlock()
 				fail(w, 401, "请重新配对")
 				return

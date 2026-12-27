@@ -167,6 +167,7 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 		video, offsetMS = p.h.matchVideo(q.Current.Media)
 		cur.MVAvailable = video != ""
 	}
+	p.resolveVideoLocked(q, cur, &video)
 	p.room.videoID, p.room.videoOffset = video, offsetMS
 	if cur == nil && (q.Ended || q.Items == 0) {
 		p.room.mvChoices = nil
@@ -194,10 +195,17 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	}
 	fresh := prev
 	fresh.MV = ""
+	fresh.MVOnline = false
+	fresh.MVBaseOffset = 0
 	fresh.MVOffset = 0
 	if video != "" && p.room.mvChoices[id] {
 		fresh.MV = video
-		fresh.MVOffset = offsetMS
+		fresh.MVOnline = p.room.selected.mid != ""
+		fresh.MVBaseOffset = offsetMS
+		fresh.MVOffset = p.room.displayOffset(id)
+	}
+	if fresh.MV != prev.MV || prev.Instance != id || !fresh.MVOnline {
+		fresh.MVStatus = ""
 	}
 	fresh.OutputReady = true
 	fresh.CanConnect = false
@@ -223,7 +231,7 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	if hasWords(lines) && !paused {
 		tolerance = 120
 	}
-	if force || prev.MV != fresh.MV || prev.MVOffset != fresh.MVOffset || prev.HasPrevious != fresh.HasPrevious || prev.Paused != paused || prev.Instance != id || !prev.OutputReady || !prev.Connected || prev.SourceStatus != label || !slices.Equal(prev.Queue, next) || !sameItem(prev.Current, cur) || len(prev.Lyrics) != len(lines) || hasWords(prev.Lyrics) != hasWords(lines) || math.Abs(float64(p.room.position(now)-pos)) > tolerance {
+	if force || prev.MV != fresh.MV || prev.MVOffset != fresh.MVOffset || prev.MVOnline != fresh.MVOnline || prev.HasPrevious != fresh.HasPrevious || prev.Paused != paused || prev.Instance != id || !prev.OutputReady || !prev.Connected || prev.SourceStatus != label || !slices.Equal(prev.Queue, next) || !sameItem(prev.Current, cur) || len(prev.Lyrics) != len(lines) || hasWords(prev.Lyrics) != hasWords(lines) || math.Abs(float64(p.room.position(now)-pos)) > tolerance {
 		p.publish(fresh, now)
 	}
 	if id != p.lyricsID {

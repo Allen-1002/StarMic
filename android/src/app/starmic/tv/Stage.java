@@ -48,7 +48,7 @@ final class Stage extends View {
     private int downOn=-1;
     RoomState room;
     Bitmap qr;
-    boolean online, demo, showPair, demoEnabled = true, loggingOut, videoVisible;
+    boolean online, demo, showPair, demoEnabled = true, loggingOut, videoVisible, videoFailed;
     private final Shader videoShade = new LinearGradient(0,0,0,1080,
             new int[]{0xdc080917,0x8f090a19,0x100a0b15,0x160a0b15,0x90070615,0xea080916},
             new float[]{0,.15f,.33f,.44f,.7f,1},Shader.TileMode.CLAMP);
@@ -91,6 +91,22 @@ final class Stage extends View {
         invalidate();
     }
 
+    private static final String MV_FAILURE = "MV 暂不可用，请重试";
+    private static final String MV_DENIED = "平台未允许播放此 MV";
+
+    void clearMovieFailure() {
+        videoFailed=false;
+        if (MV_FAILURE.equals(error) || MV_DENIED.equals(error)) errorUntil=0;
+    }
+
+    void movieFailure(boolean denied) {
+        videoFailed=!denied;
+        error=denied ? MV_DENIED : MV_FAILURE;
+        errorUntil=SystemClock.elapsedRealtime()+3200;
+        updateButtons();
+        wakeControls();
+    }
+
     private void add(String id, String text) { controls.add(new Button(id, text)); }
 
     void updateButtons() {
@@ -121,6 +137,7 @@ final class Stage extends View {
             else if (room.canReduce) add("vocal",room.vocal ? "消人声":"切回原唱");
             add("restart", "重唱");
             if (room.mvAvailable) add("mv", room.mv.isEmpty() ? "打开 MV" : "关闭 MV");
+            if (videoFailed && !room.mv.isEmpty()) add("retry-mv", "重试 MV");
             if (room.canConnect) add("grant", "连接 QQ 音乐");
             add("pair", "扫码点歌");
         }

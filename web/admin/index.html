@@ -170,7 +170,7 @@
             ><strong id="memory">—</strong>
           </div>
           <div class="metric">
-            <span><i data-icon="film"></i>MV 片源</span
+            <span><i data-icon="film"></i>本地 MV</span
             ><strong id="mvCount">—</strong>
           </div>
         </section>
@@ -198,9 +198,14 @@
               <form id="settingsForm">
                 <fieldset id="options" disabled>
                   <label class="field"
-                    ><span>MV 播放</span
+                    ><span>MV 总开关</span
                     ><input type="checkbox" id="mvEnabled" role="switch"
                   /></label>
+                  <div class="field" id="onlineMVRow">
+                    <label for="onlineMV">在线 MV</label>
+                    <span class="pill" id="mvSource" role="status">—</span>
+                    <input type="checkbox" id="onlineMV" role="switch" />
+                  </div>
                   <label class="field"
                     ><span>画质</span
                     ><select id="quality">

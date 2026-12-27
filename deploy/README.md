@@ -9,12 +9,12 @@
 ```sh
 umask 077
 mkdir -m 700 data secrets library sync updates mv
-mkdir -m 700 sync/words
+mkdir -m 700 sync/words sync/video
 sha256sum -c SHA256SUMS
 docker compose -p starmic-online up -d --no-build library
 # 待 127.0.0.1:19325/info 就绪
 python3 -B setup.py
-docker compose -p starmic-online up -d --build starmic playlist-sync word-timing
+docker compose -p starmic-online up -d --build starmic playlist-sync word-timing video-session
 ```
 
 4. 管理后台位于 `/admin/`，首次启动时在 `data/admin-setup-code` 生成八位一次性设置码，输入设置码后创建 8 至 128 个字符的管理密码。原来的 `secrets/admin_password` 文件仍需保留，保持 0600 权限，仅在首次设密时可替代设置码。仅在可信局域网使用，管理页面和点歌页均不应向公网转发。初始化生成独立管理员和普通服务账号，密码在 private/，管理员密码文件位于 private/，管理后台不要求资料库管理员密码。八位电视设备码仅作备用。电视上的 QQ 音乐授权二维码和邀请点歌二维码分别用于不同场景，后者不授予音乐账号管理权限。
@@ -55,6 +55,19 @@ docker compose -p starmic-online up -d --no-build --no-deps word-timing
 - 自动更新范围限于当前部署协议支持的 Linux amd64 星麦服务程序、内嵌网页和电视安装包。启动器、Docker 配置、根证书、同步助手和资料库镜像升级需另行部署。不要手工清空 `data/releases`。仅下载未确认的版本不会自动安装。
 - 首次设密后设置码自动删除，原始随机密码不再具有登录或改密权限。管理密码通过独立随机盐和 PBKDF2-HMAC-SHA256 校验，保存在星麦 SQLite 数据库中。改密需验证现有密码，其他后台会话会立即失效。后台登录最长 8 小时。使用同一局域网时仍应保护网络与管理密码。若 NAS 无法访问 GitHub，保留现有服务和电视包，稍后重试即可。
 
+## 在线视频会话
+
+首次启用 0.8 需要在已有的星麦项目中增加 video-session 辅助容器。主服务更新器不执行下载的脚本，也不会修改 Docker 配置。先备份部署目录和数据库，在空闲时复制经过核验的 video_session.py，合并新版 compose.yaml 中的 video-session 服务及环境设置，保留原有账号数据、管理设置、卷和 .env。
+
+```sh
+mkdir -p -m 700 sync/video
+docker compose -p starmic-online up -d --no-build --no-deps video-session
+```
+
+主服务默认从原有 STARMIC_SYNC_SOCKET 旁的 video/session.sock 连接，也可用 STARMIC_VIDEO_SOCKET 指定。路径使用相同 UID。助手不暴露网络端口，不挂载账号文件，只有一个 Unix 套接字目录可写。在线画面要求电视 APK 至少为 0.8.0，管理员在控制台查看电视版本与“在线 MV”状态。就绪表示助手在线，不能保证每个视频可播。
+
+如有需要，在“播放设置”关闭在线 MV。旧版电视、未安装助手或网络受限时，原有音频与本地画面仍可用。后台近期活动可区分首帧、来源拒绝、网络或解码失败。
+
 ## MV 片源
 
 星麦在启动时读取只读挂载的 `mv/index.json`。不使用本地视频时可保留空目录。仅使用本人有权播放的视频，文件使用目录内相对路径。示例采用虚构信息。
@@ -66,7 +79,7 @@ docker compose -p starmic-online up -d --no-build --no-deps word-timing
 ]}
 ```
 
-优先使用歌曲 MID。没有 MID 的记录要求显示歌名、歌手一致且时长相差不超过 1 秒。不同清晰度各占一条记录。偏移量以毫秒计，正数让画面提前，负数让画面延迟。建议使用 H.264 MP4。修改目录后在歌房空闲时重启主服务。电视只读取已点歌曲匹配的画面，音频仍由已授权资料库提供。QQ 音乐搜索到的 MV 信息本身不能用于播放。
+优先使用歌曲 MID。没有 MID 的记录要求显示歌名、歌手一致且时长相差不超过 1 秒。不同清晰度各占一条记录。偏移量以毫秒计，正数让画面提前，负数让画面延迟。建议使用 H.264 MP4。修改目录后在歌房空闲时重启主服务。电视只读取与已点录音匹配的画面。已配置的本地视频优先，音频仍由资料库提供。
 
 ## 电视安装包发布
 

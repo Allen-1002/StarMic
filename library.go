@@ -223,12 +223,14 @@ func (t maTrack) display() Song {
 }
 
 type ticket struct {
+	ref   videoRef
 	video string
 	track json.RawMessage
 	uri   string
 	until time.Time
 }
 type maPlayer struct {
+	videoScan   string
 	m           *musicLibrary
 	h           *hub
 	room        *room
@@ -261,6 +263,7 @@ func (p *maPlayer) search(ctx context.Context, word string, page int) (Results, 
 	}
 	p.h.mu.Lock()
 	ready := p.room.player == p && p.room.State.OutputReady
+	probe := p.canProbeLocked()
 	p.h.mu.Unlock()
 	if !ready {
 		if p.m.domain == "qqmusic" {
@@ -280,6 +283,12 @@ func (p *maPlayer) search(ctx context.Context, word string, page int) (Results, 
 	now := time.Now()
 	p.searchMu.Lock()
 	defer p.searchMu.Unlock()
+	p.h.mu.Lock()
+	current := p.room.player == p && p.room.State.OutputReady && p.room.State.Connected
+	p.h.mu.Unlock()
+	if !current {
+		return result, errNoOutput
+	}
 	p.trimTickets(now)
 	seen := map[string]bool{}
 	for _, track := range data.Tracks {
@@ -298,7 +307,7 @@ func (p *maPlayer) search(ctx context.Context, word string, page int) (Results, 
 		video, _ := p.h.matchVideo(&track)
 		song.MVAvailable = video != ""
 		if song.Playable {
-			p.tickets[song.ID] = ticket{video: video, uri: track.URI, until: now.Add(15 * time.Minute)}
+			p.ticketVideo(&song, &track, ticket{video: video, uri: track.URI, until: now.Add(15 * time.Minute)}, probe)
 		}
 		result.Songs = append(result.Songs, song)
 	}
@@ -536,10 +545,19 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 		}
 	}
 	s := p.room.State
-	if a.Action == "volume" || a.Action == "vocal" || a.Action == "mv" || a.Action == "lyricOffset" {
+	if a.Action == "volume" || a.Action == "vocal" || a.Action == "mv" || a.Action == "lyricOffset" || a.Action == "mvOffset" {
 		defer p.h.mu.Unlock()
 		next := p.room.Record
-		if a.Action == "lyricOffset" {
+		if a.Action == "mvOffset" {
+			if s.Current == nil || s.Current.EntryID != a.EntryID || s.MV == "" || a.MVOffset == nil {
+				return State{}, errStale
+			}
+			n := *a.MVOffset
+			if n != s.MVBaseOffset && (n < -30000 || n > 30000 || n%100 != 0) {
+				return State{}, errors.New("画面偏移无效")
+			}
+			next.State.MVOffset = n
+		} else if a.Action == "lyricOffset" {
 			if s.Current == nil || a.EntryID != s.Current.EntryID {
 				return State{}, errStale
 			}
@@ -548,14 +566,22 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 			}
 			next.State.LyricOffset = *a.LyricOffset
 		} else if a.Action == "mv" {
+			next.State.MVStatus = ""
 			if s.Current == nil || s.Current.EntryID != a.EntryID || !s.Current.MVAvailable || p.room.videoID == "" || !p.h.preferences().MVEnabled {
 				return State{}, errStale
 			}
 			if s.MV == "" {
+				if p.room.selected.mid != "" && !p.canProbeLocked() {
+					return State{}, errStale
+				}
 				next.State.MV = p.room.videoID
-				next.State.MVOffset = p.room.videoOffset
+				next.State.MVOnline = p.room.selected.mid != ""
+				next.State.MVBaseOffset = p.room.videoOffset
+				next.State.MVOffset = p.room.displayOffset(a.EntryID)
 			} else {
 				next.State.MV = ""
+				next.State.MVOnline = false
+				next.State.MVBaseOffset = 0
 				next.State.MVOffset = 0
 			}
 		} else if a.Action == "volume" {
@@ -580,7 +606,14 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 		if err := p.h.commit(p.room, next); err != nil {
 			return State{}, errors.New("未能保存控制状态")
 		}
+		if a.Action == "mvOffset" {
+			if p.room.videoOffsets == nil {
+				p.room.videoOffsets = make(map[string]int64)
+			}
+			p.room.videoOffsets[a.EntryID] = next.State.MVOffset
+		}
 		if a.Action == "mv" {
+			p.room.mvRevision++
 			if p.room.mvChoices == nil {
 				p.room.mvChoices = map[string]bool{}
 			}
@@ -591,6 +624,7 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 	p.h.mu.Unlock()
 	args := map[string]any{"queue_id": p.queueID}
 	var cmd, requestedMV string
+	var requestedRef videoRef
 	movedTo := -1
 	switch a.Action {
 	case "add", "addMany":
@@ -620,10 +654,25 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 				}
 			}
 			if a.MV {
-				if key.video == "" || !p.h.preferences().MVEnabled {
+				if !p.h.preferences().MVEnabled {
+					return State{}, errors.New("MV 已关闭")
+				}
+				if key.video != "" {
+					requestedMV = key.video
+				} else if key.ref.vid != "" {
+					p.h.mu.Lock()
+					allowed := p.canProbeLocked()
+					p.h.mu.Unlock()
+					if !allowed {
+						return State{}, errors.New("请先更新电视端")
+					}
+					if source, e := p.m.qqSource(ctx); e != nil || source != key.ref.source {
+						return State{}, errNoProvider
+					}
+					requestedRef = key.ref
+				} else {
 					return State{}, errors.New("暂无片源")
 				}
-				requestedMV = key.video
 			}
 			args["media"] = key.uri
 		}
@@ -743,6 +792,15 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 	}
 	if a.Action == "remove" {
 		delete(p.room.mvChoices, a.EntryID)
+		delete(p.room.videoOffsets, a.EntryID)
+		delete(p.room.clips, a.EntryID)
+	}
+	if (a.Action == "add" || a.Action == "addMany") && s.Current == nil {
+		// A replace supersedes any unassigned selection from an earlier one.
+		p.room.pendingVideos = nil
+	}
+	if requestedRef.vid != "" {
+		p.rememberVideoLocked(requestedRef)
 	}
 	if requestedMV != "" {
 		if p.room.mvChoices == nil {

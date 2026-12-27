@@ -338,6 +338,7 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
                 || "reconnect".equals(action))) return;
         switch (action) {
             case "update": updates.check(true); break;
+            case "retry-mv": movie.retry(); break;
             case "grant": showGrant(); break;
             case "server": editServer(); break;
             case "discover": discover(false); break;

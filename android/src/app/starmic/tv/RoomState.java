@@ -12,7 +12,7 @@ final class RoomState {
     final int count, volume;
     final String mv;
     final long mvOffsetMs;
-    final boolean mvAvailable;
+    final boolean mvAvailable, mvOnline;
     final boolean canReduce, hasPrevious, canSeek;
     final String[] lines;
     final long[] times;
@@ -39,9 +39,12 @@ final class RoomState {
         JSONObject song = state.optJSONObject("current");
         playing = (library || demo) && song != null;
         String clip = state.optString("mv","");
-        mv = playing && VideoPolicy.valid(clip) ? clip : "";
+        Object kind=state.opt("mvOnline");
+        mvOnline = Boolean.TRUE.equals(kind);
+        boolean knownSource=kind==null || kind instanceof Boolean;
+        mv = playing && knownSource && (!mvOnline || library) && VideoPolicy.valid(clip) ? clip : "";
         mvOffsetMs = state.optLong("mvOffsetMs",0);
-        mvAvailable = playing && song.optBoolean("mvAvailable");
+        mvAvailable = playing && (song.optBoolean("mvAvailable") || !mv.isEmpty());
         entry = playing ? song.getString("entryId") : "";
         base = playing ? Math.max(0, state.optLong("positionMs")) : 0;
         duration = playing ? Math.max(0, song.optLong("durationMs")) : 0;

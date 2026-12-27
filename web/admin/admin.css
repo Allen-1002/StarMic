@@ -922,3 +922,18 @@ dialog p {
     display: none;
   }
 }
+
+#onlineMVRow {
+  justify-content: start;
+  gap: 12px;
+}
+#onlineMVRow label {
+  cursor: pointer;
+}
+#onlineMVRow #mvSource {
+  font-size: 14px;
+  padding: 4px 9px;
+}
+#onlineMV {
+  margin-inline-start: auto;
+}

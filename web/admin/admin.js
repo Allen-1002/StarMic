@@ -267,6 +267,7 @@ function gain() {
 function settings() {
   return {
     mvEnabled: $("mvEnabled").checked,
+    onlineMV: $("onlineMV").checked,
     quality: $("quality").value,
     lyrics: $("lyrics").value,
     autoTV: $("autoTV").checked,
@@ -276,6 +277,7 @@ function settings() {
 function resetSettings() {
   const s = status.settings;
   $("mvEnabled").checked = !!s.mvEnabled;
+  $("onlineMV").checked = s.onlineMV ?? true;
   $("quality").value = s.quality;
   $("lyrics").value = s.lyrics;
   $("autoTV").checked = !!s.autoTV;
@@ -303,7 +305,7 @@ function actions() {
   const enabled = !!u.enabled;
   $("changePassword").disabled = !!busy;
   $("options").disabled = !!busy || !status.settings;
-  $("quality").disabled = !$("mvEnabled").checked;
+  $("quality").disabled = $("onlineMV").disabled = !$("mvEnabled").checked;
   $("save").disabled = !dirty;
   $("undo").hidden = !dirty;
   $("musicActions").hidden = status.qq !== "connected";
@@ -338,6 +340,15 @@ function render() {
   text("cpu", number(d.cpuPercent, "%"));
   text("memory", number(d.memoryMB, " MB"));
   text("mvCount", d.mvCount ?? "—");
+  if (
+    d.mvSource === "disabled" ||
+    d.settings?.mvEnabled === false ||
+    d.settings?.onlineMV === false
+  )
+    pill("mvSource", "已关闭");
+  else if (d.mvSource === "ready") pill("mvSource", "已就绪", "ok");
+  else if (d.mvSource === "offline") pill("mvSource", "离线", "bad");
+  else pill("mvSource", "未接入");
   drawDevices(d.devices || []);
   drawLogs(d.logs || []);
   if (!dirty && d.settings) resetSettings();
@@ -490,7 +501,11 @@ $("undo").onclick = () => {
 };
 $("settingsForm").oninput = () => {
   const v = settings();
-  dirty = Object.keys(v).some((k) => status.settings[k] !== v[k]);
+  const saved = {
+    ...status.settings,
+    onlineMV: status.settings.onlineMV ?? true,
+  };
+  dirty = Object.keys(v).some((k) => saved[k] !== v[k]);
   gain();
   actions();
 };

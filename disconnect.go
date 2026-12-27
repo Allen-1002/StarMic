@@ -110,6 +110,10 @@ func (h *hub) disconnectQQ(ctx context.Context, owner *room) connectResult {
 		v.MV = ""
 		v.MVOffset = 0
 		room.mvChoices = nil
+		room.videoRoom = videoRoom{}
+		v.MVOnline = false
+		v.MVStatus = ""
+		v.MVBaseOffset = 0
 		room.videoID = ""
 		v.Instance = ""
 		v.PlaybackError = ""

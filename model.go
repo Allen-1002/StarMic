@@ -22,6 +22,8 @@ const (
 )
 
 type Song struct {
+	MVProbe     bool   `json:"mvProbe,omitempty"`
+	MVReason    string `json:"mvReason,omitempty"`
 	MVAvailable bool   `json:"mvAvailable,omitempty"`
 	ID          string `json:"id"`
 	EntryID     string `json:"entryId,omitempty"`
@@ -43,9 +45,12 @@ type Line struct {
 	Text  string `json:"text"`
 }
 type State struct {
+	MVStatus      string `json:"mvStatus,omitempty"`
+	MVOnline      bool   `json:"mvOnline,omitempty"`
+	MVBaseOffset  int64  `json:"mvBaseOffsetMs"`
 	LyricOffset   int64  `json:"lyricOffsetMs"`
 	MV            string `json:"mv,omitempty"`
-	MVOffset      int64  `json:"mvOffsetMs,omitempty"`
+	MVOffset      int64  `json:"mvOffsetMs"`
 	Volume        int    `json:"volume"`
 	HasPrevious   bool   `json:"hasPrevious"`
 	CanSeek       bool   `json:"canSeek"`
@@ -69,6 +74,7 @@ type State struct {
 	Lyrics        []Line `json:"lyrics"`
 }
 type Action struct {
+	MVOffset    *int64   `json:"mvOffsetMs,omitempty"`
 	LyricOffset *int64   `json:"lyricOffsetMs,omitempty"`
 	MV          bool     `json:"mv,omitempty"`
 	IDs         []string `json:"ids,omitempty"`
@@ -116,7 +122,7 @@ type Sample struct {
 }
 
 func sample(id, title, artist, initials string, backing, playable bool, seconds int64, lines ...string) Sample {
-	return Sample{Song{false, id, "", title, artist, seconds * 1000, backing, playable, len(lines) > 0}, initials, lines}
+	return Sample{Song{ID: id, Title: title, Artist: artist, Duration: seconds * 1000, Backing: backing, Playable: playable, HasLyrics: len(lines) > 0}, initials, lines}
 }
 
 var fixtures = []Sample{

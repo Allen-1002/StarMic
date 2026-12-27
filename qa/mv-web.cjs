@@ -18,6 +18,11 @@ const clips = [
   item("one", "蓝色星球", true),
   { ...item("two", "山间日落", false), playable: false },
   item("three", "午后电台", true),
+  {
+    ...item("upgrade", "风的脚印", false),
+    playable: false,
+    mvReason: "请升级电视版",
+  },
 ];
 const text = (page, id, v) =>
   page.waitForFunction(
@@ -36,7 +41,10 @@ async function flow(browser, width, height) {
   const p = await context.newPage(),
     errors = [],
     commands = [],
-    queries = [];
+    queries = [],
+    checks = [];
+  let delay = 0,
+    failOffset = false;
   p.setDefaultTimeout(5000);
   p.on("pageerror", (e) => errors.push(e.message));
   const state = {
@@ -86,6 +94,33 @@ async function flow(browser, width, height) {
     if (req.headers().authorization !== "Bearer mock")
       errors.push("invalid authorization");
     if (u === "/api/state") return json(state);
+    if (u === "/api/mv/check") {
+      const body = req.postDataJSON();
+      checks.push(body);
+      if (
+        req.method() !== "POST" ||
+        !body.requestId ||
+        Object.keys(body).sort().join() !== "id,requestId"
+      )
+        errors.push("bad probe");
+      if (body.id === "seven")
+        return json({ available: false, reason: "请升级电视版" });
+      if (body.id === "error")
+        return route.fulfill({ status: 503, json: { error: "片源检查失败" } });
+      await p.waitForTimeout(60);
+      return json({ available: true });
+    }
+    if (u === "/api/playlists") {
+      if (!url.searchParams.has("id"))
+        return json({
+          playlists: [{ id: "grp", title: "我喜欢" }],
+          hasMore: false,
+        });
+      return json({
+        songs: [{ ...item("eight", "缓慢的晨光", false), mvProbe: true }],
+        hasMore: false,
+      });
+    }
     if (u === "/api/search") {
       const params = Object.fromEntries(url.searchParams);
       queries.push(params);
@@ -100,6 +135,9 @@ async function flow(browser, width, height) {
           clips[0],
           item("four", "野火边界", true),
           item("five", "星光里的问候", false),
+          { ...item("six", "晚风来信", false), mvProbe: true },
+          { ...item("seven", "沿途", false), mvProbe: true },
+          { ...item("error", "落日", false), mvProbe: true },
         ],
         hasMore: false,
       });
@@ -117,9 +155,35 @@ async function flow(browser, width, height) {
         if (!state.current) {
           state.current = song;
           state.mv = op.mv ? "selected" : "";
+          state.mvOnline = !!op.mv;
+          state.lyrics = [
+            { atMs: 0, text: "同步预览" },
+            { atMs: 90000, text: "下一行显示" },
+          ];
         } else state.queue.push(song);
+        if (op.id === "four") state.mvStatus = "片源已变更，保留音频";
       } else if (op.action === "mv" && op.entryId === state.current.entryId) {
         state.mv = state.mv ? "" : "selected";
+      } else if (op.action === "mvOffset") {
+        if (op.entryId !== state.current.entryId || !state.mv)
+          errors.push("stale timing target");
+        const n = op.mvOffsetMs;
+        if (
+          !Number.isInteger(n) ||
+          (n !== (state.mvBaseOffsetMs ?? 0) &&
+            (Math.abs(n) > 30000 || n % 100))
+        )
+          errors.push("invalid offset");
+        if (failOffset)
+          return route.fulfill({ status: 409, json: { error: "调整失败" } });
+        state.mvOffsetMs = n;
+        state.version++;
+        const snapshot = JSON.stringify(state);
+        if (delay) await p.waitForTimeout(delay);
+        return route.fulfill({
+          contentType: "application/json",
+          body: snapshot,
+        });
       } else errors.push("unexpected control");
       state.version++;
       return json(state);
@@ -139,16 +203,108 @@ async function flow(browser, width, height) {
   await p.waitForSelector("[data-add=three]");
   assert.equal(queries.at(-1).kind, "mv");
   assert.equal(queries.at(-1).page, "1");
+  assert.equal(await p.isDisabled("[data-add=upgrade]"), true);
+  assert.equal(
+    await p.locator(".missing").last().textContent(),
+    "请升级电视版",
+  );
   await snap(p, "matches-" + width);
   await p.click("[data-add=one]");
   await text(p, "currentTitle", "蓝色星球");
   assert.equal(commands.at(-1).mv, true);
   if (width <= 760) await p.click("[data-tab=remote]");
   await p.waitForSelector("#toggleMV[aria-pressed=true]");
+  await text(p, "mvLabel", "在线 MV");
+  await p.waitForSelector("#mvSync:enabled");
+  await p.waitForSelector("#lyricSync:enabled");
   await snap(p, "active-" + width);
+  await p.click("#mvSync");
+  await text(p, "mvValue", "0.0 秒");
+  await p.click("#mvEarlierSecond");
+  await text(p, "mvValue", "提前 1.0 秒");
+  await p.click("#mvLater");
+  await text(p, "mvValue", "提前 0.9 秒");
+  await snap(p, "sync-" + width);
+  assert(
+    await p.evaluate(() => {
+      const d = document.getElementById("mvDialog");
+      return (
+        d.scrollWidth <= d.clientWidth + 1 &&
+        d.getBoundingClientRect().bottom <= innerHeight + 1
+      );
+    }),
+  );
+  if (width === 390) {
+    const taps = (id, n) =>
+      p.evaluate(
+        ([id, n]) => {
+          for (let i = 0; i < n; i++) document.getElementById(id).click();
+        },
+        [id, n],
+      );
+    await p.waitForTimeout(90);
+    delay = 130;
+    const before = commands.length;
+    await taps("mvLaterSecond", 4);
+    await text(p, "mvValue", "延后 3.1 秒");
+    await p.waitForTimeout(360);
+    assert.equal(state.mvOffsetMs, -3100);
+    assert.equal(commands.length, before + 2);
+    assert.equal(state.positionMs, 51200);
+    assert.equal(state.lyricOffsetMs, undefined);
+    delay = 0;
+    update({ mvOffsetMs: 29900 });
+    await text(p, "mvValue", "提前 29.9 秒");
+    await p.click("#mvEarlierSecond");
+    await p.waitForSelector("#mvEarlier:disabled");
+    await text(p, "mvValue", "提前 30.0 秒");
+    await p.waitForTimeout(100);
+    update({ mvOffsetMs: -29900 });
+    await text(p, "mvValue", "延后 29.9 秒");
+    await p.click("#mvLaterSecond");
+    await p.waitForSelector("#mvLater:disabled");
+    await text(p, "mvValue", "延后 30.0 秒");
+    await p.waitForTimeout(100);
+    failOffset = true;
+    await p.click("#mvReset");
+    await p.waitForSelector("#mvError");
+    await text(p, "mvValue", "延后 30.0 秒");
+    failOffset = false;
+    update({
+      mv: "local1",
+      mvOnline: false,
+      mvOffsetMs: 200,
+      mvBaseOffsetMs: 87,
+    });
+    await p.waitForSelector("#mvDialog", { state: "hidden" });
+    await p.click("#mvSync");
+    await p.click("#mvReset");
+    await text(p, "mvValue", "提前 0.087 秒");
+    await p.waitForTimeout(100);
+    assert.equal(commands.at(-1).mvOffsetMs, 87);
+    delay = 225;
+    const mark = commands.length;
+    await taps("mvEarlier", 5);
+    await p.waitForTimeout(45);
+    update({
+      mv: "selected",
+      mvOnline: true,
+      mvOffsetMs: 0,
+      mvBaseOffsetMs: 0,
+    });
+    await p.waitForSelector("#mvDialog", { state: "hidden" });
+    await p.waitForTimeout(260);
+    assert.equal(commands.length, mark + 1);
+    assert.equal(state.mvOffsetMs, 0);
+    delay = 0;
+    await p.click("#mvSync");
+  }
+  if (await p.isEnabled("#mvReset")) await p.click("#mvReset");
+  await p.click("#mvClose");
   await p.click("#toggleMV");
   await p.waitForSelector("#toggleMV[aria-pressed=false]");
   assert.equal(commands.at(-1).action, "mv");
+  assert.equal(await p.isVisible("#mvSync"), false);
   await p.click("#toggleMV");
   await p.waitForSelector("#toggleMV[aria-pressed=true]");
   await p.click("#findBacking");
@@ -159,13 +315,40 @@ async function flow(browser, width, height) {
   await p.press("#query", "Enter");
   await p.waitForTimeout(130);
   await snap(p, "songs-" + width);
-  await p.click("[data-add=four][data-mv]");
+  const commandCount = commands.length;
+  await p.click("[data-mv-probe=seven]");
+  await text(p, "toast", "请升级电视版");
+  assert.equal(await p.locator("[data-add=seven][data-mv]").count(), 0);
+  await p.click("[data-mv-probe=error]");
+  await text(p, "toast", "片源检查失败");
+  await p.click("[data-mv-probe=six]");
+  await p.waitForSelector("[data-add=six][data-mv]:enabled");
+  assert.equal(commandCount, commands.length);
+  assert.equal(checks.length, 3);
+  await p.click("[data-add=six][data-mv]");
   await text(p, "count", "1");
   assert.equal(commands.at(-1).mv, true);
-  await p.click("[data-add=five]");
+  await p.click("#playlistTab");
+  await p.click("[data-playlist=grp]");
+  await p.click("[data-mv-probe=eight]");
+  await p.waitForSelector(
+    "#playlistSongs [data-add=eight][data-mv=true]:enabled",
+  );
+  assert.equal(commands.length, commandCount + 1);
+  await p.click("[data-tab=search]");
+  await p.click("[data-add=four][data-mv]");
   await text(p, "count", "2");
+  await text(p, "toast", "片源已变更，保留音频");
+  assert.equal(commands.at(-1).mv, true);
+  await p.click("[data-add=five]");
+  await text(p, "count", "3");
   assert.equal(commands.at(-1).mv, undefined);
-  update({ current: item("six", "无片源", false), mv: "" });
+  update({
+    current: item("six", "无片源", false),
+    mv: "",
+    mvStatus: "暂时无法播放画面",
+  });
+  await text(p, "toast", "暂时无法播放画面");
   await text(p, "currentTitle", "无片源");
   assert.equal(await p.locator("#toggleMV").isVisible(), false);
   update({ mode: "catalog", current: null, queue: [] });
