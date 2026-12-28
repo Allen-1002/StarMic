@@ -56,6 +56,17 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         decoder.execute(job);
     }
 
+    // Only transient counters for the currently selected picture. Never
+    // include a URL, account identifier, queue key, title or exception.
+    void dump(java.io.PrintWriter out) {
+        Job j=job;
+        if (j==null) return;
+        VideoInput reader=j.input;
+        out.println("StarMicPicture frames="+j.decoded+" submitted="+j.submitted+
+                " visible="+j.visible+" seeks="+j.seeks+" firstMs="+j.firstMs+
+                " problem="+j.problem+(reader==null?j.endCounters:reader.counters()));
+    }
+
     void retry() {
         if (job==null || !stage.videoFailed || owner==null || latest==null || latest.mv.isEmpty()) return;
         RoomClient current=owner;
@@ -106,6 +117,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
     @Override public void onSurfaceTextureUpdated(SurfaceTexture t) {
         if (job!=null && job.hasFrame && !job.cancelled && job.texture==t) {
             job.latchedAt=SystemClock.elapsedRealtime();
+            if (++job.visible==1) job.firstMs=job.latchedAt-job.created;
             setShown(true);
             // A decoder output buffer alone does not prove a visible frame.
             job.report("ready");
@@ -125,6 +137,18 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         volatile long lastPicturePts=-1;
         private long watchSince;
         private long durationMs;
+        final long created=SystemClock.elapsedRealtime();
+        volatile long submitted, decoded;
+        long visible, firstMs=-1;
+        volatile int seeks;
+        String problem="none";
+        volatile String endCounters="";
+        // The decoder thread publishes timestamps only. No URLs, media, or
+        // account data are needed to distinguish seeking, loading and display.
+        private volatile long lastPreroll;
+        private volatile boolean inExtractor;
+        private volatile boolean waitingForClock;
+
         private final Runnable watchdog = new Runnable() {
             @Override public void run() {
                 if (job!=Job.this || cancelled || failedReported) return;
@@ -134,11 +158,17 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 if (pos<0 || (durationMs>0 && pos>=durationMs) ||
                         (state.paused && hasFrame && latchedAt>0)) {
                     watchSince=now;
-                } else if (now-Math.max(watchSince,latchedAt)>=8000) {
+                } else if (VideoPacer.stalled(now,watchSince,latchedAt,lastPreroll,hasFrame)) {
+                    // The picture deadline is independent of socket timeouts.
+                    // Never report a decoder/render stall as a failed connection.
+                    String problem=hasFrame ? "surfaceStall" :
+                            waitingForClock ? "timelineStall" :
+                            inExtractor ? "inputStall" : "decodeStall";
+                    job.problem=problem;
                     report("timeout");
                     cancel();
                     setShown(false);
-                    stage.movieFailure("timeout");
+                    stage.movieFailure(problem);
                     return;
                 }
                 postDelayed(this,500);
@@ -193,6 +223,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
             hasFrame=false;
             latchedAt=0;
             lastPicturePts=-1;
+            lastPreroll=0;
             post(() -> { if (job==this && !hasFrame) setShown(false); });
         }
         @Override public void run() {
@@ -263,8 +294,9 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                             deniedEntry=state.entry;
                             deniedInstance=state.instance;
                         }
+                        problem=category;
                         removeCallbacks(watchdog);
-                        report(category);
+                        report("sessionTimeout".equals(category) ? "timeout" : category);
                         setShown(false);
                         stage.movieFailure(category);
                     }
@@ -276,8 +308,33 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 if (codec!=null) try {codec.release();} catch (RuntimeException ignored) {}
                 if (surface!=null) surface.release();
                 if (extractor!=null) extractor.release();
-                if (input!=null) input.close();
+                if (input!=null) {
+                    endCounters=input.counters();
+                    input.close();
+                }
                 input=null;
+            }
+        }
+
+        private void seekPicture(MediaExtractor source,long pos,boolean paused) {
+            // From the middle of a long GOP, fetching every earlier sample
+            // before the first visible frame can require seconds of network IO.
+            // In motion we can instead start at a nearby upcoming keyframe
+            // and wait for the room clock. Paused seeks must show the requested
+            // position, never a frame from the future.
+            long us=Math.min(pos,Long.MAX_VALUE/1000)*1000;
+            boolean near=!paused && pos>=3000;
+            inExtractor=true;
+            try {
+                source.seekTo(us,near ? MediaExtractor.SEEK_TO_CLOSEST_SYNC :
+                        MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                if (near) {
+                    long actual=source.getSampleTime();
+                    if (actual<0 || actual/1000>pos+3400)
+                        source.seekTo(us,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                }
+            } finally {
+                inExtractor=false;
             }
         }
 
@@ -285,8 +342,9 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 throws InterruptedException, IOException {
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
             VideoPacer pacer=new VideoPacer();
-            long seen=-1, lastOutput=SystemClock.elapsedRealtime();
+            long seen=-1, lastOutput=SystemClock.elapsedRealtime(), prerollHigh=-1;
             boolean exhausted=false, eos=false;
+            long epochStart=0, epochReads=0;
             while (!cancelled) {
                 if (input.failed()) throw new IOException("Video source failed");
                 long pos=target();
@@ -306,8 +364,12 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                         continue;
                     }
                     pacer.seek(pos);
-                    source.seekTo(Math.min(pos,Long.MAX_VALUE/1000)*1000,
-                            MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                    lastPreroll=0;
+                    prerollHigh=-1;
+                    epochStart=SystemClock.elapsedRealtime();
+                    epochReads=input.readMillis();
+                    seeks++;
+                    seekPicture(source,pos,state.paused);
                     exhausted=eos=false;
                     lastOutput=SystemClock.elapsedRealtime();
                 }
@@ -326,6 +388,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                     if (i<0) break;
                     ByteBuffer dst=codec.getInputBuffer(i);
                     if (dst==null) throw new IOException("Missing input");
+                    inExtractor=true;
                     int size=source.readSampleData(dst,0);
                     if (input.failed()) throw new IOException("Video source failed");
                     if (size<0) {
@@ -335,6 +398,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                         codec.queueInputBuffer(i,0,size,source.getSampleTime(),0);
                         source.advance();
                     }
+                    inExtractor=false;
                     fed++;
                 }
                 if (cancelled || seen!=revision) continue;
@@ -349,16 +413,24 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 long pts=info.presentationTimeUs/1000;
                 // Do not overwrite the room or audio clock to correct a picture.
                 if (picture) {
+                    decoded++;
+                    waitingForClock=pts>target()+7;
                     while (!cancelled && seen==revision && pts>target()+7) {
                         if (state.paused && !hasFrame) break;
                         Thread.sleep(6);
                     }
                 }
+                waitingForClock=false;
                 long now=SystemClock.elapsedRealtime(), live=target();
                 boolean active=!cancelled && seen==revision && live>=0 &&
                         (duration<=0 || live<duration);
                 boolean present=active && picture && pacer.shouldPresent(pts,live,now);
+                if (!hasFrame && active && picture && pts>prerollHigh && !present) {
+                    prerollHigh=pts;
+                    lastPreroll=now;
+                }
                 if (present) {
+                    submitted++;
                     lastPicturePts=pts;
                     hasFrame=true;
                     pacer.sent(now);
@@ -369,15 +441,19 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                     throw new IOException("No picture decoded");
                 if (active && !eos && picture && latchedAt>0 &&
                         (duration<=0 || live<duration-3500) &&
+                        !VideoPacer.transportLimited(input.readMillis()-epochReads,now-epochStart) &&
                         pacer.needsRecovery(pts,live,now,state.paused)) {
                     // Slow hardware may decode at exactly realtime. Move to
                     // the next sync sample once the lag is sustained, keeping
                     // the current texture until the new sample is due.
                     codec.flush();
+                    seeks++;
+                    inExtractor=true;
                     source.seekTo(Math.max(0,live-300)*1000,MediaExtractor.SEEK_TO_NEXT_SYNC);
                     if (source.getSampleTime()<0 || source.getSampleTime()/1000>live+3000) {
                         source.seekTo(live*1000,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
                     }
+                    inExtractor=false;
                     exhausted=false;
                     lastOutput=SystemClock.elapsedRealtime();
                 }

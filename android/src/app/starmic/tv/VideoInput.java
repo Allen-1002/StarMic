@@ -87,7 +87,10 @@ final class VideoInput extends MediaDataSource {
             failure=null;
             return new VideoStream(address,total);
         } catch (Exception problem) {
-            if (failure==null) failure=VideoPolicy.failure(problem,"session");
+            if (failure==null) {
+                failure=VideoPolicy.failure(problem,"session");
+                if ("timeout".equals(failure)) failure="sessionTimeout";
+            }
             throw new IOException("Session unavailable");
         } finally {
             active=null;
@@ -195,6 +198,16 @@ final class VideoInput extends MediaDataSource {
     }
 
     long durationHint() { return duration; }
+
+    long readMillis() {
+        VideoStream activeStream=stream;
+        return activeStream==null?0:activeStream.readMillis();
+    }
+
+    String counters() {
+        VideoStream activeStream=stream;
+        return activeStream==null?"":activeStream.counters();
+    }
 
     boolean failed() { return failed; }
 

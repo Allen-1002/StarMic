@@ -30,10 +30,15 @@ fi
 version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
 [[ "$version" =~ ^[0-9][a-zA-Z0-9.+-]*$ ]] || exit 1
 printf 'package app.starmic.tv; final class Defaults { static final String NAS = "%s", VERSION = "%s"; }\n' "$address" "$version" > "$stage/gen/Defaults.java"
-javac --release 8 -encoding UTF-8 -d "$stage/tests" src/app/starmic/tv/{Timeline,VideoPolicy,VideoPacer,LyricTiming,ControlVisibility,PcmProtocol,LanAddress}.java tests/{TimelineTest,VideoPolicyTest,VideoPacerTest,LyricTimingTest,ControlVisibilityTest,PcmProtocolTest,LanAddressTest}.java
+javac --release 8 -encoding UTF-8 -d "$stage/tests" src/app/starmic/tv/{Timeline,VideoPolicy,VideoPacer,VideoTransport,VideoStream,LyricTiming,ControlVisibility,PcmProtocol,LanAddress}.java tests/{TimelineTest,VideoPolicyTest,VideoPacerTest,VideoStreamTest,LyricTimingTest,ControlVisibilityTest,PcmProtocolTest,LanAddressTest}.java
 java -ea -cp "$stage/tests" app.starmic.tv.TimelineTest
 java -ea -cp "$stage/tests" app.starmic.tv.VideoPolicyTest
 java -ea -cp "$stage/tests" app.starmic.tv.VideoPacerTest
+# Emulator fixtures replace the network factory. This unit test exercises
+# the production factory with an in-memory URLStreamHandler.
+if [[ -z "${1:-}" ]]; then
+  java -ea -cp "$stage/tests" app.starmic.tv.VideoStreamTest
+fi
 java -ea -cp "$stage/tests" app.starmic.tv.LyricTimingTest
 java -ea -cp "$stage/tests" app.starmic.tv.ControlVisibilityTest
 java -ea -cp "$stage/tests" app.starmic.tv.PcmProtocolTest

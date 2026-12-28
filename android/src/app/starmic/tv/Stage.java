@@ -111,7 +111,12 @@ final class Stage extends View {
             case "codec": pictureError="电视不支持此 MV 编码"; break;
             case "decoder": pictureError="MV 解码失败，请重试"; break;
             case "tls": pictureError="MV 安全连接失败，请检查设备时间"; break;
-            case "timeout": pictureError="MV 连接超时，请重试"; break;
+            case "timeout": pictureError="MV 网络读取超时，请重试"; break;
+            case "sessionTimeout": pictureError="MV 播放信息请求超时"; break;
+            case "inputStall": pictureError="MV 视频数据加载超时"; break;
+            case "timelineStall": pictureError="MV 时间轴异常"; break;
+            case "decodeStall": pictureError="MV 首帧解码超时"; break;
+            case "surfaceStall": pictureError="MV 画面显示超时"; break;
             case "network": pictureError="MV 网络连接失败，请重试"; break;
             default: pictureError="MV 暂不可用，请重试";
         }

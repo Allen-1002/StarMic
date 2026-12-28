@@ -33,6 +33,11 @@ public final class MainActivity extends Activity implements RoomClient.Sink {
     private boolean autoDiscovery, renewed;
     private AlertDialog discoveryBox;
 
+    @Override public void dump(String prefix,java.io.FileDescriptor fd,
+                               java.io.PrintWriter writer,String[] args) {
+        if (movie!=null) movie.dump(writer);
+    }
+
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("room", MODE_PRIVATE);

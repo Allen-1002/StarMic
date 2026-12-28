@@ -9,6 +9,14 @@ final class VideoPacer {
     private long floor, submittedAt, behindSince, nextRecovery, firstAt;
     private boolean submitted;
 
+    static boolean stalled(long now,long started,long visible,long preroll,boolean submitted) {
+        long waited=now-Math.max(started,visible);
+        if (waited<8000) return false;
+        // Progress means strictly increasing, non-empty decoded samples.
+        // Mere HTTP traffic, empty output and repeated timestamps never qualify.
+        return submitted || preroll<=started || now-preroll>=1600 || waited>=15000;
+    }
+
     void seek(long targetMs) {
         floor=Math.max(0,targetMs-PREROLL_TOLERANCE_MS);
         submitted=false;
@@ -26,6 +34,12 @@ final class VideoPacer {
         if (!submitted) firstAt=nowMs;
         submitted=true;
         submittedAt=nowMs;
+    }
+
+    static boolean transportLimited(long readMs,long elapsedMs) {
+        // Seeking again over an already saturated connection can rewind to
+        // the same keyframe, then evict the samples we just downloaded.
+        return readMs>=200 && readMs>elapsedMs/3;
     }
 
     boolean needsRecovery(long ptsMs,long targetMs,long nowMs,boolean paused) {
