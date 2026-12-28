@@ -152,7 +152,7 @@ const server=createServer(async(req,res)=>{
     assert.fail('unexpected request '+path);
 });
 const trap=createServer((_,res)=>{forbidden++;res.end()});
-const media=()=>{
+const media=(shown)=>{
     const b=adb('exec-out','screencap'),width=b.readUInt32LE(0),height=b.readUInt32LE(4);
     assert.equal(width,1920);assert.equal(height,1080);
     const start=b.length-width*height*4;
@@ -170,6 +170,40 @@ const media=()=>{
     for(let y=565;y<697;y+=2)for(let x=250;x<1670;x+=2) {
         const p=start+(y*width+x)*4;
         if(b[p]>214&&b[p+1]>100&&b[p+2]>88)lyric[x>=960?1:0]++;
+    }
+    if(shown!==undefined){
+        const lift=shown?0:98;
+        let logo=0,volume=0,dot=0,provider=0,title=0,artist=0,next=0,vacated=0,active=0;
+        for(let y=60;y<280;y+=2)for(let x=90;x<1820;x+=2){
+            const p=start+(y*width+x)*4,r=b[p],g=b[p+1],blue=b[p+2];
+            if(y<=150){
+                const coral=r>230&&g<160&&blue<155;
+                if(x>=315&&x<525&&coral)logo++;
+                if(x>=1350&&x<1530&&r>145)volume++;
+                if(x>=1580&&x<1630&&coral)dot++;
+                if(x>=1650&&x<1810&&r>145)provider++;
+            }
+            // The fixture artist precedes the vocal mode. Only sample its
+            // glyphs, and the actual next song beyond the fixed label.
+            const row=y+lift;
+            if(x>=100&&x<385&&row>176&&row<231&&g>185)title++;
+            if(x>=100&&x<164&&row>235&&row<279&&g>175)artist++;
+            if(x>=1650&&row>179&&row<226&&g>185)next++;
+            if(y>181&&(x<400||x>1520)&&g>175)vacated++;
+        }
+        const base=shown?662:854;
+        for(let y=base-85;y<base+10;y+=2)for(let x=250;x<1670;x+=2){
+            const p=start+(y*width+x)*4;
+            if(b[p]>214&&b[p+1]>100&&b[p+2]>88)active++;
+        }
+        const msg=JSON.stringify({logo,volume,dot,provider,title,artist,next,vacated,active,controls});
+        assert.equal(logo>200,shown,msg);
+        assert.equal(volume>100,shown,msg);
+        assert.equal(dot>10,shown,msg);
+        if(shown)assert.ok(provider>100,msg);
+        assert.ok(title>800&&artist>75&&next>160&&active>1200,msg);
+        if(!shown)assert.ok(vacated<15,msg);
+        assert.equal(controls>100,shown,msg);
     }
     return {time:pixels>1000?((sum/pixels/width-.19)/.027)*1000:null,controls,lyric};
 };
@@ -198,11 +232,11 @@ try{
     await until(()=>near(6800),'initial paused frame');snap('paused');
     await wait(500);assert.ok(near(6800));
     if(mock)assert.deepEqual(reports,[[id,'ready']]);
-    assert.ok(media().lyric.every(n=>n>1200),'expected text on both sides of the center line');
+    assert.ok(media(true).lyric.every(n=>n>1200),'expected text on both sides of the center line');
     console.log('Paused initial frame and positive offset verified',media());
     patch({positionMs:15000,mvOffsetMs:-2000});
     await until(()=>near(13000),'seek while paused');
-    console.log('Paused seek and negative offset verified',media());
+    console.log('Paused seek and negative offset verified',media(true));
     patch({positionMs:900,mvOffsetMs:-3000});
     await until(()=>media().time===null,'negative video time');
     patch({positionMs:3000,mvOffsetMs:0,paused:false});
@@ -211,11 +245,16 @@ try{
     // Compare to the beginning of the raw 8 MiB ADB capture, not to the time
     // after its transfer and pixel scan have completed on the host.
     const expected=state().positionMs;
-    const f=media();assert.ok(f.time!==null&&Math.abs(f.time-expected)<650,JSON.stringify({expected,f}));
+    const f=media(false);assert.ok(f.time!==null&&Math.abs(f.time-expected)<650,JSON.stringify({expected,f}));
     assert.ok(f.controls<40);snap('immersive');
     console.log('Moving video synchronized after resume and controls hidden',f);
+    keys(23);await wait(400);snap('wake');
+    const wake=media(true);
+    assert.ok(wake.time>f.time&&control===0,'OK should reveal both rows without interrupting video');
+    console.log('Logo, volume and status hide with controls; song, artist and next move up and return on first OK.');
     patch({paused:true,positionMs:8800});
     await until(()=>near(8800)&&media().controls>100,'pause restores controls');
+    media(true);
     // Focus starts on pause. Move to next, vocal, restart and MV.
     keys(22,22,22,22,23);
     await until(()=>control===1&&media().time===null,'disable video');

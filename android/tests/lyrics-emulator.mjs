@@ -62,29 +62,59 @@ const server=createServer(async(req,res)=>{
     }
     res.statusCode=400;return reply({error:'unknown'});
 });
-function pixels(){
+function pixels(shown, idle=false){
     const b=adb('exec-out','screencap');
     const w=b.readUInt32LE(0),h=b.readUInt32LE(4);
     assert.equal(w,1920);assert.equal(h,1080);
     const begin=b.length-w*h*4;
     assert.ok(begin>=12 && begin<=20);
-    let buttons=0,progress=0,warm=0,white=0,header=0;
+    let buttons=0,progress=0,warm=0,white=0,logo=0,volume=0,status=0,provider=0;
+    let title=0,artist=0,badge=0,next=0,vacated=0,qr=0;
+    const lift=shown?0:132;
     for(let y=40;y<1020;y+=2)for(let x=75;x<1840;x+=2){
         let p=begin+(w*y+x)*4;
         let red=b[p],green=b[p+1],blue=b[p+2];
         if(y>=890&&red>170)buttons++;
-        if(y>790&&y<870&&red>165)progress++;
+        if((x<245||x>1700)&&y>790&&y<870&&red>165)progress++;
         if(y>470&&y<610){
             if(red>225&&green>97&&blue<196&&red-blue>45)warm++;
             if(red>200&&green>200&&blue>205&&blue>=red)white++;
         }
-        if(y<320&&red>180)header++;
+        if(y>=64&&y<=148) {
+            // The shifted title is white and the queue is grey. Count only
+            // the coral wordmark and status dot in their overlapping regions.
+            const coral=red>230&&green<160&&blue<155;
+            if(x>=315&&x<525&&coral)logo++;
+            if(x>=1350&&x<1525&&red>145)volume++;
+            if(x>=1580&&x<1630&&coral)status++;
+            if(x>=1650&&x<1810&&red>145)provider++;
+        }
+        const row=y+lift;
+        if(x>=100&&x<410&&row>200&&row<264&&red>185)title++;
+        if(x>=230&&x<330&&row>278&&row<327&&red>145)artist++;
+        if(x>=120&&x<190&&row>278&&row<327&&red>185)badge++;
+        if(x>=1650&&x<1820&&row>213&&row<265&&red>145)next++;
+        if(y>205&&y<335&&(x<420||x>1530)&&red>145)vacated++;
+        if(x>=1240&&x<1596&&y>=343&&y<699&&red>220&&green>220&&blue>220)qr++;
     }
-    return {buttons,progress,warm,white,header};
+    const counts={logo,volume,status,provider,title,artist,badge,next,vacated,qr};
+    if(shown!==undefined){
+        const msg=JSON.stringify(counts);
+        assert.equal(logo>200,shown,msg);
+        assert.equal(volume>100,shown,msg);
+        assert.equal(status>10,shown,msg);
+        if(shown)assert.ok(provider>100,msg);
+        if(idle)assert.ok(qr>11000,msg);
+        else {
+            assert.ok(title>800&&artist>75&&badge>75&&next>160,msg);
+            if(!shown)assert.ok(vacated<15,msg);
+        }
+    }
+    return {buttons,progress,warm,white,...counts};
 }
 function checkShown(shown) {
-    const p=pixels();
-    assert.ok(p.header>800,'header remains visible');
+    const p=pixels(shown);
+    assert.ok(p.warm+p.white>800,JSON.stringify(p));
     assert.equal(p.buttons>400,shown,JSON.stringify(p));
     assert.equal(p.progress>100,shown,JSON.stringify(p));
 }
@@ -114,7 +144,7 @@ try {
     set({positionMs:6300,paused:false});await wait(900);
     set({volume:75}); // State pushes must not restart the timer.
     await wait(4500);checkShown(false);snap('hidden');
-    keys(23);await wait(400);checkShown(true);
+    keys(23);await wait(400);checkShown(true);snap('wake');
     assert.deepEqual(commands,[]);
     keys(23);await wait(600);assert.deepEqual(commands,['pause']);checkShown(true);
     await wait(5000);checkShown(true);
@@ -132,6 +162,11 @@ try {
     set({current:{...room.current,entryId:'two',title:'第二首测试'},positionMs:1500});
     await wait(450);checkShown(true);
     console.log('New track restores controls.');
+    set({current:null,queue:[],lyrics:[]});
+    await wait(5500);snap('idle');
+    const idle=pixels(true,true);
+    assert.ok(idle.buttons>400&&idle.progress<100,JSON.stringify(idle));
+    console.log('Logo, volume and status hide together with controls; title, artist, variant and next move up. Idle QR remains visible.');
 } finally {
     server.closeAllConnections();server.close();
     adb('shell','am','force-stop',pkg);

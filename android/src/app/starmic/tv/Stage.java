@@ -376,8 +376,7 @@ final class Stage extends View {
         text(c,digits,1418,821,84,AMBER,MONO,CENTER,520);
     }
 
-    private void playback(Canvas c) {
-        long pos=room.position();
+    private void songInfo(Canvas c) {
         String variant=room.canReduce ? (room.vocal ? "原唱" : "消人声") :
                 room.backing ? (room.vocal ? "原唱" : "伴奏") : "";
         if (videoVisible) {
@@ -385,7 +384,6 @@ final class Stage extends View {
             String subtitle=variant.isEmpty() ? room.artist : room.artist+"  ·  "+variant;
             text(c,subtitle,100,267,32,0xffeeeef4,REGULAR,LEFT,930);
             if (!room.next.isEmpty()) text(c,"下一首  "+room.next,1819,211,33,WHITE,REGULAR,RIGHT,680);
-            movieLyrics(c,Timeline.line(room.times,pos),pos);
             return;
         }
         text(c,room.title,99,254,58,WHITE,BOLD,LEFT,925);
@@ -398,7 +396,15 @@ final class Stage extends View {
         }
         text(c,room.artist,artistStart,314,36,LIGHT,REGULAR,LEFT,1020-artistStart);
         if (!room.next.isEmpty()) text(c,"下一首  "+room.next,1819,249,35,LIGHT,REGULAR,RIGHT,680);
+    }
+
+    private void playback(Canvas c,float controls) {
+        long pos=room.position();
         int index=Timeline.line(room.times,pos);
+        if (videoVisible) {
+            movieLyrics(c,index,pos,controls);
+            return;
+        }
         if (room.lines.length==0) {
             activeLine=null;
             text(c,"暂无歌词",960,564,82,WHITE,BOLD,CENTER,1540);
@@ -422,9 +428,8 @@ final class Stage extends View {
                 ((int)(110+entered*126)<<24)|0x00dbd9ee,BOLD,CENTER,1570);
     }
 
-    private void movieLyrics(Canvas c,int index,long pos) {
+    private void movieLyrics(Canvas c,int index,long pos,float controls) {
         if (room.lines.length==0) return;
-        float controls=visibility.opacity(SystemClock.elapsedRealtime());
         float base=854-192*controls;
         if (index>=0) {
             if (activeLine==null || !activeLine.matches(room,index))
@@ -483,9 +488,25 @@ final class Stage extends View {
         c.save(); c.translate(offsetX,offsetY);c.scale(factor,factor);
         if (movie) c.drawRect(0,0,1920,1080,gradient(videoShade));
         else backdrop(c);
-        header(c);
-        if (!singing) pairing(c); else playback(c);
-        float opacity=visibility.opacity(SystemClock.elapsedRealtime());
+        long now=SystemClock.elapsedRealtime();
+        float opacity=singing ? visibility.opacity(now) : 1;
+        if (singing) {
+            // The two rows slide as one group. Only the status row fades.
+            // Lyrics and the video texture stay outside this translation.
+            c.save();
+            c.translate(0,-ControlVisibility.songLift(movie,opacity));
+            if (opacity>0) {
+                if (opacity<1) c.saveLayerAlpha(60,42,1860,165,Math.round(opacity*255));
+                header(c);
+                if (opacity<1) c.restore();
+            }
+            songInfo(c);
+            c.restore();
+            playback(c,opacity);
+        } else {
+            header(c);
+            pairing(c);
+        }
         if (opacity>0) {
             if (opacity<1) {
                 c.saveLayerAlpha(0,770,1920,1060,(int)(opacity*255));
@@ -495,8 +516,9 @@ final class Stage extends View {
             buttons(c);
             if (opacity<1) c.restore();
         }
-        if (singing && !room.paused) postInvalidateDelayed(24);
-        if (errorUntil>SystemClock.elapsedRealtime()) {
+        if (singing && visibility.animating(now)) postInvalidateOnAnimation();
+        else if (singing && !room.paused) postInvalidateDelayed(24);
+        if (errorUntil>now) {
             round(c,488,745,944,100,38,0xf0282138);
             text(c,error,960,810,39,WHITE,BOLD,CENTER,857);
         }
