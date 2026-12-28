@@ -206,6 +206,7 @@ func (p *maPlayer) refresh(ctx context.Context, force bool) error {
 	}
 	if fresh.MV != prev.MV || prev.Instance != id || !fresh.MVOnline {
 		fresh.MVStatus = ""
+		fresh.MVReady = false
 	}
 	fresh.OutputReady = true
 	fresh.CanConnect = false

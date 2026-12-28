@@ -253,6 +253,7 @@ func (h *hub) tick(now int64) {
 				r.player = nil
 			}
 			v.State.OutputReady = false
+			v.State.MVReady = false
 			v.State.Connected = false
 			v.State.Paused = true
 		} else if v.State.Mode == demoMode && v.State.Current != nil && !v.State.Paused && v.position(now) >= v.State.Current.Duration && now-v.Clock+v.State.Position >= v.State.Current.Duration+1500 {

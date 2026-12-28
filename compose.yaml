@@ -78,7 +78,7 @@ services:
       - ./sync/video:/video
   starmic:
     build: .
-    image: starmic:0.8.0
+    image: starmic:0.8.1
     container_name: starmic
     depends_on: [library]
     restart: unless-stopped

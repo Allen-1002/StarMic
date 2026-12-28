@@ -43,6 +43,8 @@ func readBody(w http.ResponseWriter, r *http.Request, obj any) bool {
 }
 func (h *hub) routes(files fs.FS, stage fs.FS, apk string) http.Handler {
 	m := http.NewServeMux()
+	m.Handle("GET /LICENSE", http.FileServerFS(ui))
+	m.Handle("GET /THIRD_PARTY_NOTICES.txt", http.FileServerFS(ui))
 	m.HandleFunc("GET /api/admin/", h.adminAPI)
 	m.HandleFunc("POST /api/admin/", h.adminAPI)
 	m.HandleFunc("GET /api/tv/mv/{id}", h.authed)

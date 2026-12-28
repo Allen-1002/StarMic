@@ -325,3 +325,19 @@ func TestTransientDatabaseSettings(t *testing.T) {
 		t.Fatalf("NORMAL missing %v %d", err, level)
 	}
 }
+
+func TestBundledLicenses(t *testing.T) {
+	h := &hub{}
+	handler := h.routes(ui, ui, "")
+	for _, name := range []string{"LICENSE", "THIRD_PARTY_NOTICES.txt"} {
+		want, err := ui.ReadFile(name)
+		if err != nil || len(want) < 500 {
+			t.Fatal("missing license", name)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/"+name, nil))
+		if w.Code != 200 || w.Body.String() != string(want) {
+			t.Fatal("unexpected license response", name)
+		}
+	}
+}

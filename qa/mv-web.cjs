@@ -16,8 +16,17 @@ const item = (id, title, mvAvailable) => ({
 });
 const clips = [
   item("one", "蓝色星球", true),
-  { ...item("two", "山间日落", false), playable: false },
+  {
+    ...item("two", "山间日落（官方 MV）", false),
+    playable: false,
+    mvReason: "暂无片源",
+  },
   item("three", "午后电台", true),
+  {
+    ...item("disabled", "微光", false),
+    playable: false,
+    mvReason: "在线 MV 已关闭",
+  },
   {
     ...item("upgrade", "风的脚印", false),
     playable: false,
@@ -44,7 +53,8 @@ async function flow(browser, width, height) {
     queries = [],
     checks = [];
   let delay = 0,
-    failOffset = false;
+    failOffset = false,
+    checkFails = true;
   p.setDefaultTimeout(5000);
   p.on("pageerror", (e) => errors.push(e.message));
   const state = {
@@ -105,9 +115,13 @@ async function flow(browser, width, height) {
         errors.push("bad probe");
       if (body.id === "seven")
         return json({ available: false, reason: "请升级电视版" });
-      if (body.id === "error")
+      if (body.id === "error" && checkFails)
         return route.fulfill({ status: 503, json: { error: "片源检查失败" } });
       await p.waitForTimeout(60);
+      if (body.id === state.current?.id) {
+        state.current.mvAvailable = true;
+        state.version++;
+      }
       return json({ available: true });
     }
     if (u === "/api/playlists") {
@@ -164,6 +178,7 @@ async function flow(browser, width, height) {
         if (op.id === "four") state.mvStatus = "片源已变更，保留音频";
       } else if (op.action === "mv" && op.entryId === state.current.entryId) {
         state.mv = state.mv ? "" : "selected";
+        state.mvStatus = "";
       } else if (op.action === "mvOffset") {
         if (op.entryId !== state.current.entryId || !state.mv)
           errors.push("stale timing target");
@@ -198,12 +213,27 @@ async function flow(browser, width, height) {
   await p.press("#query", "Enter");
   await p.waitForSelector("[data-add=one][data-mv=true]:enabled");
   assert.equal(await p.isDisabled("[data-add=two]"), true);
-  assert.equal(await p.locator(".missing").textContent(), "暂无片源");
+  assert.equal(await p.locator(".missing").textContent(), "仅有资料");
+  // A metadata title isn't a recording. It should only initiate a separate search.
+  await p.click("[data-song-match=two]");
+  await p.waitForSelector("[data-mv-probe=six]");
+  assert.equal(queries.at(-1).q, "山间日落");
+  assert.equal(queries.at(-1).kind, undefined);
+  assert.equal(commands.length, 0);
+  assert.equal(checks.length, 0);
+  await p.fill("#query", "山海乐队");
+  await p.click("#mvSearch");
+  await p.waitForSelector("[data-add=one][data-mv=true]:enabled");
   await p.click("#more");
   await p.waitForSelector("[data-add=three]");
   assert.equal(queries.at(-1).kind, "mv");
   assert.equal(queries.at(-1).page, "1");
   assert.equal(await p.isDisabled("[data-add=upgrade]"), true);
+  assert.equal(await p.isDisabled("[data-add=disabled]"), true);
+  assert.equal(
+    await p.locator("[data-add=disabled]").textContent(),
+    "在线 MV 已关闭",
+  );
   assert.equal(
     await p.locator(".missing").last().textContent(),
     "请升级电视版",
@@ -214,6 +244,10 @@ async function flow(browser, width, height) {
   assert.equal(commands.at(-1).mv, true);
   if (width <= 760) await p.click("[data-tab=remote]");
   await p.waitForSelector("#toggleMV[aria-pressed=true]");
+  await text(p, "mvLabel", "在线 MV"); // Legacy servers omit readiness.
+  update({ mvReady: false });
+  await text(p, "mvLabel", "连接中");
+  update({ mvReady: true });
   await text(p, "mvLabel", "在线 MV");
   await p.waitForSelector("#mvSync:enabled");
   await p.waitForSelector("#lyricSync:enabled");
@@ -315,6 +349,16 @@ async function flow(browser, width, height) {
   await p.press("#query", "Enter");
   await p.waitForTimeout(130);
   await snap(p, "songs-" + width);
+  // An already-playing recording must use the current-entry toggle, never enqueue.
+  const activeButton = "#results [data-mv-id=one]";
+  await p.waitForSelector(activeButton + "[data-mode=toggle]:enabled");
+  await p.click(activeButton);
+  await p.waitForSelector(activeButton + "[data-label='开 MV']:enabled");
+  assert.equal(commands.at(-1).action, "mv");
+  assert.equal(commands.at(-1).entryId, "entry-one");
+  await p.click(activeButton);
+  await p.waitForSelector(activeButton + "[data-label='关 MV']:enabled");
+  assert.equal(state.queue.length, 0);
   const commandCount = commands.length;
   await p.click("[data-mv-probe=seven]");
   await text(p, "toast", "请升级电视版");
@@ -325,9 +369,20 @@ async function flow(browser, width, height) {
   await p.waitForSelector("[data-add=six][data-mv]:enabled");
   assert.equal(commandCount, commands.length);
   assert.equal(checks.length, 3);
+  assert.equal(await p.locator("[data-mv-probe=error]").innerText(), "重试");
+  checkFails = false;
+  await p.click("[data-mv-probe=error]");
+  await p.waitForSelector("[data-add=error][data-mv]:enabled");
+  assert.equal(
+    await p.locator("[data-add=error][data-mv]").innerText(),
+    "点 MV",
+  );
+  assert.equal(commands.length, commandCount);
   await p.click("[data-add=six][data-mv]");
   await text(p, "count", "1");
   assert.equal(commands.at(-1).mv, true);
+  assert.equal(await p.isVisible("[data-add=six][data-mv]"), false);
+  assert(await p.isDisabled("[data-add=six]:not([data-mv])"));
   await p.click("#playlistTab");
   await p.click("[data-playlist=grp]");
   await p.click("[data-mv-probe=eight]");
@@ -338,17 +393,58 @@ async function flow(browser, width, height) {
   await p.click("[data-tab=search]");
   await p.click("[data-add=four][data-mv]");
   await text(p, "count", "2");
-  await text(p, "toast", "片源已变更，保留音频");
+  await text(p, "mvProblemText", "蓝色星球 · 片源已变更，保留音频");
   assert.equal(commands.at(-1).mv, true);
   await p.click("[data-add=five]");
   await text(p, "count", "3");
   assert.equal(commands.at(-1).mv, undefined);
+  // A later MV enqueue must not replay a previous track's error.
+  await p.click("[data-add=error][data-mv]");
+  await text(p, "count", "4");
+  await text(p, "toast", "已点歌");
+  update({ mvStatus: "画面授权暂不可用", mvReady: false });
+  await p.waitForSelector("#mvProblem");
+  await text(p, "mvProblemText", "蓝色星球 · 画面授权暂不可用");
+  await text(p, "mvLabel", "关闭 MV");
+  assert(await p.evaluate(() => {
+    const rect = document.getElementById("mvProblem").getBoundingClientRect();
+    return rect.bottom <= 0 || rect.top >= innerHeight || document.getElementById("toast").hidden;
+  }), "duplicate picture error");
+  await snap(p, "failure-" + width);
+  await p.click("#mvReturn");
+  await p.waitForSelector("#mvProblem", { state: "hidden" });
+  assert.equal(state.mv, "");
+  assert.equal(commands.at(-1).action, "mv");
+  assert.equal(state.queue.length, 4);
+  // A failed background check is recoverable without duplicating the song.
+  update({
+    current: { ...item("seven", "沿途", false), entryId: "entry-seven" },
+    mv: "",
+    mvStatus: "",
+  });
+  await p.waitForSelector("[data-mv-id=seven][data-mode=probe]:enabled");
+  await p.click("[data-mv-id=seven]");
+  await text(p, "toast", "请升级电视版");
+  assert.equal(state.queue.length, 4);
+  update({
+    current: { ...item("six", "晚风来信", false), entryId: "entry-six" },
+    queue: state.queue.filter((q) => q.id !== "six"),
+  });
+  await p.waitForSelector("[data-mv-id=six][data-mode=probe]:enabled");
+  const before = commands.length;
+  await p.click("[data-mv-id=six]");
+  await p.waitForSelector("[data-mv-id=six][data-mode=toggle]:enabled");
+  assert.equal(commands.length, before);
+  await p.click("[data-mv-id=six]");
+  await p.waitForSelector("[data-mv-id=six][data-label='关 MV']:enabled");
+  assert.equal(commands.at(-1).entryId, "entry-six");
+  assert.equal(state.queue.length, 3);
   update({
     current: item("six", "无片源", false),
     mv: "",
     mvStatus: "暂时无法播放画面",
   });
-  await text(p, "toast", "暂时无法播放画面");
+  await text(p, "mvProblemText", "无片源 · 暂时无法播放画面");
   await text(p, "currentTitle", "无片源");
   assert.equal(await p.locator("#toggleMV").isVisible(), false);
   update({ mode: "catalog", current: null, queue: [] });
@@ -359,7 +455,7 @@ async function flow(browser, width, height) {
   await context.close();
   console.log(
     width,
-    "MV filter, no source, paging, queue, toggle and restore ok",
+    "MV metadata fallback, candidate recheck, current/queued selection, TV errors and timing ok",
   );
 }
 (async () => {

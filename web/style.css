@@ -2095,17 +2095,104 @@ dialog::backdrop {
   width: 18px;
   height: 18px;
 }
-.row .tag.missing {
-  background: #ffffff0a;
-  color: var(--muted);
-}
-.row .mv-enqueue.alternate {
-  order: 3;
-  margin-inline-start: -8px;
-}
-.row .mv-enqueue:not([data-added="true"]) {
-  color: #dccafa;
+.row .mv-choice,
+.row .find-song {
+  border: 1px solid #b49ae642;
   background: #b495e715;
+  color: #dfd1fb;
+  padding: 5px 11px;
+  min-height: 40px;
+  border-radius: 13px;
+  font-size: 15px;
+  line-height: 1.3;
+  gap: 6px;
+  white-space: nowrap;
+  flex: none;
+}
+.row .mv-choice svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.row .mv-choice.alternate {
+  margin-inline-start: -6px;
+}
+.row .mv-choice[data-mode="toggle"] {
+  color: #ffc19f;
+  background: #ffac8816;
+  border-color: #ffb29348;
+}
+.row .find-song {
+  color: #e2dce9;
+  background: #ffffff08;
+  border-color: var(--edge);
+}
+.row .mv-choice:enabled:hover,
+.row .find-song:enabled:hover {
+  background-color: #ffffff12;
+}
+.row .mv-choice[data-mode="queued"] {
+  color: var(--muted);
+  opacity: 0.9;
+  background: transparent;
+  border: none;
+}
+#mvProblem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid #ffa98835;
+  background: #ffa9880d;
+  color: #ffc4a5;
+  border-radius: 14px;
+  font-size: 16px;
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+#mvProblemText {
+  min-width: 0;
+  flex: 1;
+}
+#mvReturn {
+  flex: none;
+  color: #ffe6d6;
+  padding: 6px 12px;
+  min-height: 40px;
+  font-size: 15px;
+  background: #ffb29214;
+  border: 1px solid #ffb2922b;
+}
+@media (max-width: 440px), (min-width: 761px) and (max-width: 1024px) {
+  .row:has(.mv-choice, .missing) .song-duration {
+    display: none;
+  }
+  .row .mv-choice,
+  .row .find-song {
+    padding: 5px 8px;
+    font-size: 14px;
+    gap: 4px;
+  }
+  .row .mv-choice svg {
+    width: 16px;
+    height: 16px;
+  }
+  #mvProblem {
+    font-size: 15px;
+    padding: 9px 11px;
+    gap: 8px;
+  }
+  #mvProblem > [data-icon] {
+    display: none;
+  }
+}
+@media (max-width: 359px) {
+  .row:has(.mv-choice, .missing) .cover {
+    width: 38px;
+  }
+  .row .mv-choice:not([aria-busy="true"]) svg {
+    display: none;
+  }
 }
 .playing-title {
   display: flex;
@@ -2310,7 +2397,6 @@ dialog::backdrop {
   color: #d4bff1;
   background: #bd9cf908;
   border: 1px dashed #cfabff52;
-  margin-inline-start: -7px;
 }
 .row .mv-probe:enabled:hover {
   background: #be9dff25;
@@ -2319,10 +2405,14 @@ dialog::backdrop {
   animation: refresh-spin 1s linear infinite;
 }
 .row .tag.missing {
-  max-width: 36%;
+  max-width: 35%;
+  padding: 0;
+  opacity: 1;
+  color: var(--muted);
   font-size: 14px;
   white-space: normal;
   overflow-wrap: anywhere;
+  background: transparent;
   flex: none;
   text-align: center;
 }

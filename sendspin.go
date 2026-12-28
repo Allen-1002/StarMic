@@ -75,6 +75,8 @@ func (h *hub) playToTV(w http.ResponseWriter, r *http.Request, room *room, expir
 	v := room.State
 	v.Position = room.position(now)
 	v.ProviderLabel = p.m.label
+	v.MVReady = false
+	v.MVStatus = ""
 	v.SourceStatus = "连接中"
 	v.OutputReady = false
 	v.Paused = true
@@ -89,6 +91,7 @@ func (h *hub) playToTV(w http.ResponseWriter, r *http.Request, room *room, expir
 		room.player = nil
 		v := room.State
 		v.Connected = false
+		v.MVReady = false
 		v.OutputReady = false
 		v.Paused = true
 		v.SourceStatus = "电视音频未连接"

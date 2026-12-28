@@ -91,17 +91,31 @@ final class Stage extends View {
         invalidate();
     }
 
-    private static final String MV_FAILURE = "MV 暂不可用，请重试";
-    private static final String MV_DENIED = "平台未允许播放此 MV";
+    private String pictureError="";
 
     void clearMovieFailure() {
         videoFailed=false;
-        if (MV_FAILURE.equals(error) || MV_DENIED.equals(error)) errorUntil=0;
+        if (pictureError.equals(error)) errorUntil=0;
+        pictureError="";
     }
 
-    void movieFailure(boolean denied) {
-        videoFailed=!denied;
-        error=denied ? MV_DENIED : MV_FAILURE;
+    void movieFailure(String category) {
+        videoFailed=!"denied".equals(category);
+        switch(category) {
+            case "denied": pictureError="平台未允许播放此 MV"; break;
+            case "sessionInvalid": pictureError="MV 播放信息不完整"; break;
+            case "sessionHttp": pictureError="歌房未能获取 MV 授权"; break;
+            case "sessionStale": pictureError="MV 授权已失效，请重新点播"; break;
+            case "session": pictureError="暂时无法连接 MV 授权服务"; break;
+            case "range": pictureError="MV 数据格式不兼容"; break;
+            case "codec": pictureError="电视不支持此 MV 编码"; break;
+            case "decoder": pictureError="MV 解码失败，请重试"; break;
+            case "tls": pictureError="MV 安全连接失败，请检查设备时间"; break;
+            case "timeout": pictureError="MV 连接超时，请重试"; break;
+            case "network": pictureError="MV 网络连接失败，请重试"; break;
+            default: pictureError="MV 暂不可用，请重试";
+        }
+        error=pictureError;
         errorUntil=SystemClock.elapsedRealtime()+3200;
         updateButtons();
         wakeControls();

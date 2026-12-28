@@ -2,9 +2,11 @@
 
 本目录的完整初始化流程只用于**全新、独立**的 Music Assistant 实例。已有资料库请使用有权使用的服务用户，直接配置只读令牌文件和设备码，不运行初始化脚本。
 
-1. 构建电视 APK 后运行 `./package-nas.sh`，解压到一个空目录。在解包目录执行 `cp .env.example .env`，填写 NAS 的局域网 IPv4 地址 `STARMIC_HOST`，以及部署账号的 `STARMIC_UID`、`STARMIC_GID`（分别用 `id -u`、`id -g` 查询）。需要电视自动发现与免码入房时，再填写受信任的 `STARMIC_LAN_CIDR`，网段必须包含 NAS 地址。不要修改旧服务目录。
+1. 从 [GitHub Releases](https://github.com/Allen-1002/StarMic/releases/latest) 下载 `StarMic-Server-amd64.tar.gz`。按下文“公开发布和服务更新”核验清单签名和压缩包摘要，再解压到一个空目录。自行构建时，先构建电视 APK，再运行 `./package-nas.sh`。在解包目录执行 `cp .env.example .env`，填写 NAS 的局域网 IPv4 地址 `STARMIC_HOST`，以及部署账号的 `STARMIC_UID`、`STARMIC_GID`（分别用 `id -u`、`id -g` 查询）。需要电视自动发现与免码入房时，再填写受信任的 `STARMIC_LAN_CIDR`，网段必须包含 NAS 地址。不要修改旧服务目录。
 2. 本版本验证的 Music Assistant 为 [2.11.2](https://github.com/music-assistant/server/releases/tag/2.11.2)，amd64 官方镜像摘要为 `sha256:71a9acf159c3b5ec6acc1fdc6da1cf3dea8a21e61c53bfb94028cfc03c5a97c4`，镜像配置 ID 为 `sha256:1a73fa63258c38a909658124e655729ed1e37f1e4617fb90bef7d65e24843b52`。在 amd64 NAS 运行 `docker pull ghcr.io/music-assistant/server:2.11.2`，核对镜像后执行 `docker tag ghcr.io/music-assistant/server:2.11.2 starmic-library:2.11.2`。不要直接改为 latest。
 3. 在服务用户的私有目录中执行以下命令。管理端口固定绑定 NAS 回环地址，初始化过程中也不对局域网公开。不要挂载原曲库。
+
+部署包中的 `LICENSE` 为星麦的 MIT 许可证，`THIRD_PARTY_NOTICES.txt` 保留服务端第三方组件的声明。电视 APK 的 `assets/LICENSE` 随包分发。
 
 ```sh
 umask 077
@@ -34,7 +36,7 @@ mkdir -p -m 700 sync/words
 docker compose -p starmic-online up -d --no-build --no-deps word-timing
 ```
 
-更新后，服务端根据已有的 STARMIC_SYNC_SOCKET 寻找相邻的 words/timing.sock，也可通过 STARMIC_WORD_SOCKET 指定套接字。辅助服务不可用时仍可播放歌曲。电视安装包维持 0.7.1（版本号 10）。
+更新后，服务端根据已有的 STARMIC_SYNC_SOCKET 寻找相邻的 words/timing.sock，也可通过 STARMIC_WORD_SOCKET 指定套接字。辅助服务不可用时仍可播放歌曲。仅启用逐字时间服务时，电视 0.7.1（版本号 10）即可接收时标。
 
 ## 歌单同步
 
@@ -67,6 +69,35 @@ docker compose -p starmic-online up -d --no-build --no-deps video-session
 主服务默认从原有 STARMIC_SYNC_SOCKET 旁的 video/session.sock 连接，也可用 STARMIC_VIDEO_SOCKET 指定。路径使用相同 UID。助手不暴露网络端口，不挂载账号文件，只有一个 Unix 套接字目录可写。在线画面要求电视 APK 至少为 0.8.0，管理员在控制台查看电视版本与“在线 MV”状态。就绪表示助手在线，不能保证每个视频可播。
 
 如有需要，在“播放设置”关闭在线 MV。旧版电视、未安装助手或网络受限时，原有音频与本地画面仍可用。后台近期活动可区分首帧、来源拒绝、网络或解码失败。
+
+### 更新已有视频助手
+
+0.8.0 已安装视频助手时，修复地址选择只需替换 `video_session.py` 并单独重建 `video-session`。网页后台只更新主服务和兼容的 APK，不会替换宿主机的脚本。电视 0.8.0 无需重装即可使用修复。以下步骤适用于使用默认 Compose 配置、单独维护部署目录的安装。
+
+从 [0.8.1 下载页](https://github.com/Allen-1002/StarMic/releases/tag/v0.8.1) 获取服务端压缩包，按上面的发布说明核验签名和压缩包摘要，再解压到独立目录。在原部署目录执行下列命令，将第一行替换为实际解压路径。已单独更新过相同助手的安装无需重复操作。
+
+```sh
+release=/path/to/verified-release
+(
+  set -eu
+  (cd "$release" && sha256sum -c SHA256SUMS)
+  test -f video_session.py
+  test -d sync/video
+  if cmp -s video_session.py "$release/video_session.py"; then
+    echo "视频助手已是此版本"
+    exit 0
+  fi
+  backup=$(mktemp -d ./mv-backup.XXXXXX)
+  cp -p video_session.py "$backup/"
+  cp "$release/video_session.py" "$backup/new.py"
+  chmod 644 "$backup/new.py"
+  mv "$backup/new.py" video_session.py
+  echo "旧助手备份位于 $backup"
+  docker compose -p starmic-online up -d --no-deps --no-build --force-recreate video-session
+)
+```
+
+在后台确认在线 MV 状态恢复，随后可在电视上重试。若启动失败，可从上面输出的备份目录恢复原脚本，再次单独重建该服务。仅更新助手时，原部署包自带的校验清单仍对应旧发布版，新助手应与解压目录中的脚本比对。切换前已经失败的歌曲需要手动重试或关闭后再打开 MV。
 
 ## MV 片源
 

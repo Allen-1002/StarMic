@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-const version = "0.8.0"
+const version = "0.8.1"
 
-//go:embed web/* stage/*
+//go:embed web/* stage/* LICENSE THIRD_PARTY_NOTICES.txt
 var ui embed.FS
 
 func env(k, def string) string {

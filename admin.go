@@ -118,6 +118,10 @@ func (a *adminState) record(s string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.logs) > 0 && a.logs[0].Message == s {
+		// Repeated picture reports still need an accurate last-seen time.
+		if strings.Contains(s, "MV") {
+			a.logs[0].At = time.Now().Format(time.RFC3339)
+		}
 		return
 	}
 	a.logs = append([]logLine{{time.Now().Format(time.RFC3339), s}}, a.logs[:min(len(a.logs), 59)]...)
@@ -292,7 +296,7 @@ func (h *hub) adminStatus(ctx context.Context) any {
 		a.sampled = time.Now()
 		a.lastCPU = used
 	}
-	logs, qq, cpu := a.logs, a.qq, a.cpuPercent
+	logs, qq, cpu := append([]logLine{}, a.logs...), a.qq, a.cpuPercent
 	a.mu.Unlock()
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)

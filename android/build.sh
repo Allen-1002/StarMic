@@ -14,12 +14,19 @@ out=build
 mkdir -p "$out"
 stage=$(mktemp -d "$PWD/$out/work.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-mkdir -p "$stage"/{classes,dex,gen,tests}
+mkdir -p "$stage"/{classes,dex,gen,tests,assets}
 case "${1:-}" in
   "") address=""; apk="$out/StarMic-TV.apk" ;;
   --emulator) address="http://127.0.0.1:19321"; apk="$out/StarMic-TV-emulator.apk" ;;
   *) echo "usage: ./build.sh [--emulator]" >&2; exit 2 ;;
 esac
+# The published APK carries the project license as a plain-text asset.
+if [[ -f ../LICENSE ]]; then
+  cp ../LICENSE "$stage/assets/LICENSE"
+elif [[ -z "${1:-}" ]]; then
+  echo "Missing project LICENSE" >&2
+  exit 1
+fi
 version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
 [[ "$version" =~ ^[0-9][a-zA-Z0-9.+-]*$ ]] || exit 1
 printf 'package app.starmic.tv; final class Defaults { static final String NAS = "%s", VERSION = "%s"; }\n' "$address" "$version" > "$stage/gen/Defaults.java"
@@ -31,7 +38,7 @@ java -ea -cp "$stage/tests" app.starmic.tv.ControlVisibilityTest
 java -ea -cp "$stage/tests" app.starmic.tv.PcmProtocolTest
 java -ea -cp "$stage/tests" app.starmic.tv.LanAddressTest
 "$BT/aapt2" compile --dir res -o "$stage/resources.zip"
-"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --java "$stage/gen" -o "$stage/app.apk" "$stage/resources.zip"
+"$BT/aapt2" link -I "$JAR" -A "$stage/assets" --manifest AndroidManifest.xml --java "$stage/gen" -o "$stage/app.apk" "$stage/resources.zip"
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$JAR" -classpath "$JAR:$BT/core-lambda-stubs.jar" -d "$stage/classes" \
   src/app/starmic/tv/*.java "$stage/gen/Defaults.java" "$stage/gen/app/starmic/tv/R.java"
 jar cf "$stage/classes.jar" -C "$stage/classes" .

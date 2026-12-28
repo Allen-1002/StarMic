@@ -22,7 +22,8 @@ public final class VideoPolicyTest {
                 "https://fake@fixture.qq.com/test","https://fixture.qq.com/a#fragment",
                 "https://fixture.qq.com:/test", "https://fixture..qq.com/test", "https://fixture.qq.com./test",
                 "https://fixture.qq.com\\@127.0.0.1/test", "https://example.com%2f@fixture.qq.com/a",
-                "https://fixture.qq.com/test\nInjected:true","https://fixture.qq.com"}) {
+                "https://fixture.qq.com/test\nInjected:true","https://fixture.qq.com","https://fixture.qq.com/",
+                "https://fixture.qq.com/?only=query"}) {
             try { VideoPolicy.authorizedVideo(bad,id,id,1024,264); throw new AssertionError(); }
             catch (IOException expected) {}
         }
@@ -34,6 +35,10 @@ public final class VideoPolicyTest {
         catch (IOException expected) {}
         try { VideoPolicy.authorizedVideo(valid,id,id,100,0); throw new AssertionError(); }
         catch (IOException expected) {}
+        assert VideoPolicy.failure(new IOException(new javax.net.ssl.SSLHandshakeException("test")),"network").equals("tls");
+        assert VideoPolicy.failure(new java.net.SocketTimeoutException(),"session").equals("timeout");
+        assert VideoPolicy.failure(new java.net.ProtocolException(),"network").equals("range");
+        assert VideoPolicy.failure(new IOException(),"network").equals("network");
         assert VideoPolicy.rangeEnd("bytes 200-359/600",200,450,600)==360;
         for (String bad:new String[]{null,"bytes 200-450/600","bytes 200-449/601","bytes 199-399/600","bytes 200-100/600","bytes 200-300/*"}) {
             try { VideoPolicy.rangeEnd(bad,200,450,600); throw new AssertionError(); }

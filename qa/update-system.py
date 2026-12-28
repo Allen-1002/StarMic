@@ -60,7 +60,7 @@ def exercise(root):
     os.chdir(root)
     for path in ['web','stage','deploy']:
         shutil.copytree(SRC/path,path)
-    for path in [*SRC.glob('*.go'),SRC/'go.mod',SRC/'go.sum']:shutil.copy(path,'.')
+    for path in [*SRC.glob('*.go'),SRC/'go.mod',SRC/'go.sum',SRC/'LICENSE',SRC/'THIRD_PARTY_NOTICES.txt']:shutil.copy(path,'.')
     run('openssl','genpkey','-algorithm','Ed25519','-out','key.pem')
     run('openssl','pkey','-in','key.pem','-pubout','-out','deploy/release.pub')
     remote=root/'mock'

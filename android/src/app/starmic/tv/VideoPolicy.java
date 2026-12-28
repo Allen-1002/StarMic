@@ -2,6 +2,9 @@ package app.starmic.tv;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.ProtocolException;
+import java.net.SocketTimeoutException;
+import javax.net.ssl.SSLException;
 import java.net.URL;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -59,6 +62,16 @@ final class VideoPolicy {
         return null;
     }
 
+    static String failure(Throwable problem,String fallback) {
+        // Never serialize exception text. Android can wrap network failures.
+        for (int depth=0;problem!=null && depth<6;depth++,problem=problem.getCause()) {
+            if (problem instanceof SSLException) return "tls";
+            if (problem instanceof SocketTimeoutException) return "timeout";
+            if (problem instanceof ProtocolException) return "range";
+        }
+        return fallback;
+    }
+
     static long rangeEnd(String header,long start,long limit,long size) throws IOException {
         Matcher m=CONTENT_RANGE.matcher(header==null ? "" : header);
         if (m.matches()) {
@@ -69,7 +82,7 @@ final class VideoPolicy {
                     return last+1;
             } catch (NumberFormatException ignored) { }
         }
-        throw new IOException("Invalid video range");
+        throw new ProtocolException("Invalid video range");
     }
 
     static long target(long position, long offset) {
@@ -87,6 +100,6 @@ final class VideoPolicy {
                         (knownSize < 0 || total == knownSize)) return total;
             } catch (NumberFormatException ignored) { }
         }
-        throw new IOException("Invalid video range");
+        throw new ProtocolException("Invalid video range");
     }
 }

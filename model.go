@@ -46,6 +46,7 @@ type Line struct {
 }
 type State struct {
 	MVStatus      string `json:"mvStatus,omitempty"`
+	MVReady       bool   `json:"mvReady"`
 	MVOnline      bool   `json:"mvOnline,omitempty"`
 	MVBaseOffset  int64  `json:"mvBaseOffsetMs"`
 	LyricOffset   int64  `json:"lyricOffsetMs"`

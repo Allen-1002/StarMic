@@ -21,6 +21,7 @@ final class VideoInput extends MediaDataSource {
     private volatile long format, duration;
     private volatile VideoStream stream;
     private volatile boolean closed, failed;
+    private volatile String failure;
     private volatile HttpURLConnection active;
     private long size = -1, base = -1;
 
@@ -49,16 +50,29 @@ final class VideoInput extends MediaDataSource {
             c.setRequestProperty("Accept","application/json");
             c.setRequestProperty("Authorization","Bearer "+token);
             c.setRequestProperty("X-StarMic-Version",Defaults.VERSION);
-            if (c.getResponseCode()!=200 || c.getContentLength()>32768) throw new IOException();
+            int status=c.getResponseCode();
+            if (status!=200) {
+                failure=status==403 || status==409 ? "sessionStale" : "sessionHttp";
+                throw new IOException();
+            }
+            if (c.getContentLength()>32768) {
+                failure="sessionInvalid";
+                throw new IOException();
+            }
             ByteArrayOutputStream body=new ByteArrayOutputStream();
             try (InputStream in=c.getInputStream()) {
                 byte[] buffer=new byte[2048];
                 int n;
                 while ((n=in.read(buffer))!=-1) {
-                    if (closed || body.size()+n>32768) throw new IOException();
+                    if (closed) throw new IOException();
+                    if (body.size()+n>32768) {
+                        failure="sessionInvalid";
+                        throw new IOException();
+                    }
                     body.write(buffer,0,n);
                 }
             }
+            failure="sessionInvalid";
             JSONObject data = new JSONObject(new String(body.toByteArray(),StandardCharsets.UTF_8));
             Object bytes=data.get("size"), fmt=data.get("format");
             if (!(bytes instanceof Integer || bytes instanceof Long)
@@ -66,15 +80,26 @@ final class VideoInput extends MediaDataSource {
             long total=((Number)bytes).longValue();
             format=((Number)fmt).longValue();
             duration=Math.max(0,data.optLong("durationMs",0));
+            if (!(data.get("url") instanceof String) || !(data.get("id") instanceof String))
+                throw new IOException();
             URL address=VideoPolicy.authorizedVideo(data.getString("url"),id,data.getString("id"),total,format);
             if (closed) throw new IOException();
+            failure=null;
             return new VideoStream(address,total);
-        } catch (Exception ignored) {
+        } catch (Exception problem) {
+            if (failure==null) failure=VideoPolicy.failure(problem,"session");
             throw new IOException("Session unavailable");
         } finally {
             active=null;
             c.disconnect();
         }
+    }
+
+    // Resolve the required session once on the picture worker. Never rely
+    // on a vendor extractor to surface the cause of a Java getSize() error.
+    // No media bytes are requested until the extractor asks for them.
+    void prepare() throws IOException {
+        if (online) getSize();
     }
 
     @Override public synchronized long getSize() throws IOException {
@@ -99,7 +124,8 @@ final class VideoInput extends MediaDataSource {
         if (online) {
             try {
                 return stream.readAt(position,target,offset,length);
-            } catch (IOException | RuntimeException ignored) {
+            } catch (IOException | RuntimeException problem) {
+                failure=stream.denied() ? "denied" : VideoPolicy.failure(problem,"network");
                 failed=true;
                 close();
                 throw new IOException("Playback interrupted");
@@ -163,10 +189,9 @@ final class VideoInput extends MediaDataSource {
         return VideoPolicy.decoderMime(format,mime);
     }
 
-    String failureCategory() {
-        if (stream==null) return "session";
-        if (stream.denied()) return "denied";
-        return failed ? "network" : "decoder";
+    String failureCategory(String fallback) {
+        if (failure!=null) return failure;
+        return online && stream==null ? "session" : fallback;
     }
 
     long durationHint() { return duration; }

@@ -7,11 +7,18 @@ from pathlib import Path
 from types import SimpleNamespace as Row
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy'))
-from video_session import VideoLibrary, serve, trusted, rendition
+from video_session import VideoLibrary, serve, trusted, rendition, playback_address
 
 MID="testMID001"
 VID="fixtureVideo"
 ADDRESS="https://fixture.video.qq.com/example.mp4?fixture=unit-test"
+
+ROOT_URL="https://fixture.video.qq.com/"
+def split_option(**changes):
+    fields=dict(url=["http://fixture.video.qq.com/",ROOT_URL],comm_url=[],
+                cn="example.mp4",freeflow_url=["http://fixture.video.qq.com/example.mp4",ADDRESS])
+    fields.update(changes)
+    return option(**fields)
 
 def option(**changes):
     args={"filetype":30,"code":0,"format":265,"expire":3600,"file_size":1200000,"url":[ADDRESS]}
@@ -23,7 +30,7 @@ class Library:
         self.song=self.mv=self
         self.track=Row(mid=MID,id=7,status=0,mv=Row(vid=VID))
         self.info=Row(vid=VID,related_songs=[7],msg="",duration=155)
-        self.grant=Row(duration=155,mp4=[option(),option(filetype=40,code=1000)])
+        self.grant=Row(duration=155,mp4=[split_option(),split_option(filetype=40,code=1000)])
         self.resolved=0
 
     async def query_song(self,ids):
@@ -85,6 +92,22 @@ async def main(sock):
         await asyncio.gather(service,return_exceptions=True)
 
 if __name__=="__main__":
+    assert playback_address(split_option())==ADDRESS
+    assert playback_address(split_option(url=[ADDRESS],freeflow_url=[]))==ADDRESS
+    assert playback_address(split_option(comm_url=[ADDRESS],freeflow_url=[]))==ADDRESS
+    stale=ADDRESS+"%2Fopaque&next=1%2B2"
+    assert playback_address(split_option(freeflow_url=[stale]))==stale
+    assert playback_address(split_option(cn="other.mp4")) is None
+    assert playback_address(split_option(freeflow_url=[])) is None
+    assert playback_address(split_option(freeflow_url=[None,False])) is None
+    assert playback_address(split_option(freeflow_url=["https://bad.domain/example.mp4"])) is None
+    assert rendition(Row(duration=130,mp4=[split_option(code=1000)]),"auto") is None
+    assert rendition(Row(duration=130,mp4=[split_option(expire=0)]),"auto") is None
+    assert rendition(Row(duration=130,mp4=[split_option(freeflow_url=[])]),"auto") is None
+    mixed=Row(duration=200,mp4=[split_option(filetype=40,freeflow_url=[]), split_option(filetype=30)])
+    assert rendition(mixed,"auto")["quality"]=="720p"
+    for suffix in ("","?q=foo","a/","../a.mp4","a/..","%2e%2E","//","%00","file|bad","%ZZ","%FF"):
+        assert not trusted(ROOT_URL+suffix),suffix
     for bad in ["https://example.invalid/","https://video.qq.com.evil.invalid/","https://video.qq.com:8443/a",
                 "https://user@video.qq.com/","http://video.qq.com/","https://127.0.0.1/video",
                 "https://video.qq.com/clip#fragment","https://a.qq.com/evil\n"]:

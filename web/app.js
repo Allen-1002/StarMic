@@ -420,6 +420,8 @@ function resetRoom() {
   $("toast").hidden = true;
   $("playbackError").hidden = true;
   $("playbackError").textContent = "";
+  $("mvProblem").hidden = true;
+  $("mvProblemText").textContent = "";
   $("confirm").returnValue = "";
   $("confirm").close();
   $("code").value = "";
@@ -580,62 +582,183 @@ function clearProbes() {
   for (const job of probes.values()) job.abort();
   probes.clear();
 }
-function addSongButton(song, mv, alternate = false) {
-  const add = btn(
-    (mv ? "点播 MV " : "点歌 ") + song.title,
-    mv ? "film" : "add",
-  );
+function audioButton(song) {
+  const add = btn("点歌 " + song.title, "add");
   add.dataset.add = song.id;
   add.dataset.usable = song.playable === true ? "1" : "0";
-  if (mv) {
-    add.dataset.mv = "true";
-    add.classList.add("mv-enqueue");
-    if (alternate) add.classList.add("alternate");
-  }
   return add;
 }
-function probeButton(song) {
-  const probe = btn("查找 MV " + song.title, "probe");
-  probe.dataset.mvProbe = song.id;
-  probe.classList.add("mv-probe");
-  probe.onclick = async () => {
-    if (
-      !token ||
-      state?.mode !== "library" ||
-      probe.disabled ||
-      probes.has(song.id)
-    )
-      return;
-    const job = new AbortController();
-    probes.set(song.id, job);
-    updateAdds();
-    try {
-      const result = await call(
-        "/api/mv/check",
-        { id: song.id, requestId: uuid() },
-        job.signal,
-      );
-      if (probes.get(song.id) !== job || !probe.isConnected) return;
-      if (result.available !== true) {
-        if (probe.getClientRects().length) notice(result.reason || "暂无片源");
-        return;
-      }
-      const mv = addSongButton(song, true, true);
-      const focused = document.activeElement === probe;
-      probe.replaceWith(mv);
-      updateAdds();
-      if (focused && !mv.disabled) mv.focus({ preventScroll: true });
-    } catch (e) {
-      if (probes.get(song.id) === job && probe.getClientRects().length)
-        notice(e.message);
-    } finally {
-      if (probes.get(song.id) === job) {
-        probes.delete(song.id);
-        updateAdds();
-      }
-    }
+
+// Metadata entries describe a video, not a playable recording. Search by
+// title only when explicitly requested; never silently queue another version.
+function metadataActions(main, song) {
+  const reason = song.mvReason?.trim();
+  const status = !reason || reason === "暂无片源" ? "仅有资料" : reason;
+  const badge = node("button", "tag missing", status);
+  badge.type = "button";
+  badge.dataset.add = song.id;
+  badge.dataset.mv = "true";
+  badge.disabled = true;
+  badge.title = status;
+  main.append(badge);
+  if (!song.title?.trim()) return;
+  const fallback = node("button", "find-song", "搜歌曲");
+  fallback.type = "button";
+  fallback.dataset.songMatch = song.id;
+  fallback.setAttribute("aria-label", "搜索同名歌曲 " + song.title);
+  fallback.onclick = () => {
+    const title = song.title.trim();
+    const clean = title
+      .replace(
+        /(?:\s+|[（(【]\s*)(?:官方\s*|正式\s*|Official\s+)?(?:MV|Music Video)\s*[）)】]?$/i,
+        "",
+      )
+      .trim();
+    changeTab("search");
+    setSearchKind(false);
+    $("results").replaceChildren();
+    $("query").value = Array.from(clean || title)
+      .slice(0, 80)
+      .join("");
+    void search();
   };
-  return probe;
+  main.append(fallback);
+}
+function videoButton(song, alternate) {
+  const action = node("button", "mv-choice");
+  action.type = "button";
+  action.dataset.mvId = song.id;
+  action.dataset.name = song.title;
+  action.dataset.usable = song.playable === true ? "1" : "0";
+  if (alternate) action.classList.add("alternate");
+  if (song.mvAvailable === true) {
+    action.dataset.add = song.id;
+    action.dataset.mv = "true";
+  } else action.dataset.mvProbe = song.id;
+  action.onclick = (e) => {
+    // These buttons change meaning with the live queue. Never let delegated
+    // click handlers treat a check or current-track toggle as an enqueue.
+    e.stopPropagation();
+    if (action.disabled || !token || state?.mode !== "library") return;
+    if (action.dataset.mode === "toggle") {
+      if (state.current?.id === song.id && state.current.mvAvailable)
+        send($("toggleMV"));
+    } else if (action.dataset.mode === "probe") void checkMovie(song, action);
+    else if (action.dataset.mode === "enqueue") void send(action);
+  };
+  return action;
+}
+function showVideoIssue(action, message) {
+  action.dataset.mvError = message;
+  if (action.getClientRects().length) notice(message);
+}
+async function checkMovie(song, action) {
+  if (probes.has(song.id)) return;
+  const job = new AbortController();
+  probes.set(song.id, job);
+  if (action.dataset.mvError === $("toast").textContent)
+    $("toast").hidden = true;
+  delete action.dataset.mvError;
+  updateAdds();
+  try {
+    const result = await call(
+      "/api/mv/check",
+      { id: song.id, requestId: uuid() },
+      job.signal,
+    );
+    if (probes.get(song.id) !== job || !action.isConnected) return;
+    if (result.available !== true) {
+      showVideoIssue(action, result.reason || "未匹配到可用 MV");
+      return;
+    }
+    delete action.dataset.mvProbe;
+    action.dataset.add = song.id;
+    action.dataset.mv = "true";
+    // On a current track the server must bind the media to this specific
+    // entry before a toggle is safe. Wait for the snapshot, not a local flag.
+    if (state.current?.id === song.id && !state.current.mvAvailable) {
+      await resync();
+      if (
+        probes.get(song.id) === job &&
+        action.isConnected &&
+        state?.current?.id === song.id &&
+        !state.current.mvAvailable &&
+        action.getClientRects().length
+      )
+        notice("等待电视确认 MV");
+    }
+  } catch (e) {
+    if (probes.get(song.id) === job && action.isConnected)
+      showVideoIssue(action, e.message);
+  } finally {
+    if (probes.get(song.id) === job) {
+      probes.delete(song.id);
+      updateAdds();
+    }
+  }
+}
+function updateVideoChoice(el, ids) {
+  const id = el.dataset.mvId;
+  const current = state.current?.id === id;
+  const waiting = !current && ids.has(id);
+  const active = current && state.current.mvAvailable === true;
+  const probe = !active && (current || !!el.dataset.mvProbe);
+  const checking = probes.has(id);
+  const busy =
+    checking ||
+    pending.has("add:" + id) ||
+    (current && pending.has("control:mv:" + state.current.entryId));
+  const hidden = waiting && el.classList.contains("alternate");
+  if (el.hidden !== hidden) el.hidden = hidden;
+  const disabled =
+    waiting ||
+    busy ||
+    collection.adding() ||
+    !canQueue() ||
+    (!current && el.dataset.usable !== "1");
+  if (el.disabled !== disabled) el.disabled = disabled;
+  const mode = waiting
+    ? "queued"
+    : active
+      ? "toggle"
+      : probe
+        ? "probe"
+        : "enqueue";
+  if (active || waiting) delete el.dataset.mvError;
+  const failed = el.dataset.mvError;
+  const label = waiting
+    ? "已点"
+    : checking
+      ? "查询中"
+      : active
+        ? state.mv
+          ? "关 MV"
+          : "开 MV"
+        : probe
+          ? failed
+            ? "重试"
+            : "查 MV"
+          : "点 MV";
+  if (el.dataset.mode === mode && el.dataset.label === label) return;
+  el.dataset.mode = mode;
+  el.dataset.label = label;
+  el.classList.toggle("mv-probe", mode === "probe");
+  el.classList.toggle("mv-enqueue", mode === "enqueue");
+  el.setAttribute("aria-busy", String(checking));
+  const title =
+    mode === "probe"
+      ? "查找 MV "
+      : mode === "enqueue"
+        ? "点播 MV "
+        : label + " ";
+  el.title = title + el.dataset.name + (failed ? " · " + failed : "");
+  el.setAttribute("aria-label", el.title);
+  const image = node("span");
+  icon(
+    image,
+    waiting ? "check" : checking ? "restart" : probe ? "probe" : "film",
+  );
+  el.replaceChildren(image, node("span", "", label));
 }
 function row(song, index, queued, video = false) {
   const main = node("article", "row"),
@@ -680,17 +803,18 @@ function row(song, index, queued, video = false) {
       );
       main.append(tag);
     }
-    if (video && !song.playable) {
-      const reason = song.mvReason?.trim() || "暂无片源";
-      const badge = node("span", "tag missing", reason);
-      badge.title = reason;
-      main.append(badge);
+    if (video) {
+      if (song.playable === true && song.mvAvailable === true)
+        main.append(videoButton(song, false));
+      else metadataActions(main, song);
+    } else {
+      main.append(audioButton(song));
+      if (
+        state.mode === "library" &&
+        (song.mvAvailable === true || song.mvProbe === true)
+      )
+        main.append(videoButton(song, true));
     }
-    if (!video) main.append(addSongButton(song, false));
-    if (video || (state.mode === "library" && song.mvAvailable === true))
-      main.append(addSongButton(song, true, !video));
-    else if (state.mode === "library" && song.mvProbe === true)
-      main.append(probeButton(song));
   }
   return main;
 }
@@ -702,19 +826,12 @@ function updateAdds() {
       .map((s) => String(s.id)),
   );
   collection.updateBatch();
-  for (const el of document.querySelectorAll("[data-mv-probe]")) {
-    const id = el.dataset.mvProbe,
-      busy = probes.has(id);
-    const disabled = busy || pending.has("add:" + id) || collection.adding();
-    if (el.hidden !== ids.has(id)) el.hidden = ids.has(id);
-    if (el.disabled !== disabled) el.disabled = disabled;
-    if (el.getAttribute("aria-busy") !== String(busy)) {
-      el.setAttribute("aria-busy", String(busy));
-      icon(el, busy ? "restart" : "probe");
-    }
-  }
+  for (const el of document.querySelectorAll("[data-mv-id]"))
+    updateVideoChoice(el, ids);
   document
-    .querySelectorAll("#results [data-add],#playlistSongs [data-add]")
+    .querySelectorAll(
+      "#results [data-add]:not([data-mv]),#playlistSongs [data-add]:not([data-mv])",
+    )
     .forEach((el) => {
       const added = ids.has(el.dataset.add);
       const disabled =
@@ -725,8 +842,7 @@ function updateAdds() {
         pending.has("add:" + el.dataset.add);
       if (el.disabled !== disabled) el.disabled = disabled;
       if (el.dataset.added !== String(added)) {
-        if (el.classList.contains("alternate")) el.hidden = added;
-        icon(el, added ? "check" : el.dataset.mv ? "film" : "add");
+        icon(el, added ? "check" : "add");
         el.dataset.added = String(added);
       }
     });
@@ -1248,15 +1364,50 @@ function render(d) {
   }
   lyricTiming.render();
   movieTiming.render();
-  if (library && d.mvStatus && d.mvStatus !== prev?.mvStatus)
-    notice(d.mvStatus);
+  const mvIssue = library && current ? d.mvStatus?.trim() || "" : "";
+  if (
+    prev?.mvStatus &&
+    $("toast").textContent === prev.mvStatus &&
+    (!mvIssue || prev.current?.entryId !== current?.entryId)
+  ) {
+    clearTimeout(toastTimer);
+    $("toast").hidden = true;
+    $("toast").textContent = "";
+  }
+  $("mvProblem").hidden = !mvIssue;
+  const problem = mvIssue ? current.title + " · " + mvIssue : "";
+  if ($("mvProblemText").textContent !== problem)
+    $("mvProblemText").textContent = problem;
+  if (
+    mvIssue &&
+    (mvIssue !== prev?.mvStatus || prev?.current?.entryId !== current?.entryId)
+  ) {
+    // Keep one error visible. Only use a toast if the banner is off screen.
+    const area = $("mvProblem").getBoundingClientRect();
+    if (area.bottom <= 0 || area.top >= innerHeight) notice(mvIssue);
+    else {
+      clearTimeout(toastTimer);
+      $("toast").hidden = true;
+    }
+  }
+  $("mvReturn").hidden = !(mvIssue && d.mv && current?.mvAvailable);
   const live = d.connected && canQueue(d);
   const videoToggle = $("toggleMV"),
     canMV = library && current?.mvAvailable === true;
   videoToggle.hidden = !canMV;
-  videoToggle.disabled = !canMV || !live;
+  videoToggle.disabled =
+    !canMV || !live || pending.has("control:mv:" + current?.entryId);
+  $("mvReturn").disabled = videoToggle.disabled;
   const on = canMV && !!d.mv;
-  const mvLabel = on && d.mvOnline ? "在线 MV" : "MV";
+  const mvLabel = on
+    ? mvIssue
+      ? "关闭 MV"
+      : d.mvOnline
+        ? d.mvReady === false
+          ? "连接中"
+          : "在线 MV"
+        : "MV 已开"
+    : "开 MV";
   if ($("mvLabel").textContent !== mvLabel) $("mvLabel").textContent = mvLabel;
   if (videoToggle.getAttribute("aria-pressed") !== String(on)) {
     videoToggle.setAttribute("aria-pressed", String(on));
@@ -1282,7 +1433,8 @@ function render(d) {
   clock();
   const readinessChanged =
     prev?.connected !== d.connected || canQueue(prev) !== canQueue(d);
-  if (trackChanged || readinessChanged || queueChanged) updateAdds();
+  if (trackChanged || readinessChanged || queueChanged || prev?.mv !== d.mv)
+    updateAdds();
   // A running clock, heartbeat or other add request should never rebuild the search list.
   if (prev && sourceChanged) {
     $("results").replaceChildren();
@@ -1336,10 +1488,12 @@ async function postCommand(payload) {
       requestId: uuid(),
     });
     if (before !== epoch) return;
+    const previousIssue = state?.mvStatus;
     render(d);
-    // Preserve a server-reported fallback over the generic enqueue toast.
-    if (payload.mv && state?.mvStatus) notice(state.mvStatus);
-    else if (payload.id) notice("已点歌");
+    // A current-track failure is not an error for a later enqueue.
+    if (payload.mv && state?.mvStatus && state.mvStatus !== previousIssue)
+      return true;
+    if (payload.id) notice("已点歌");
     else if (payload.action === "top") notice("已置顶");
     else if (payload.action === "remove") notice("已移除");
     else if (payload.action === "addMany") notice("已加入待唱列表");
@@ -1369,7 +1523,10 @@ async function send(btn) {
   if (pending.has(key)) return;
   pending.add(key);
   const myEpoch = epoch;
-  if (id) updateAdds();
+  if (kind === "mv") {
+    $("toggleMV").disabled = $("mvReturn").disabled = true;
+  }
+  if (id || kind === "mv") updateAdds();
   try {
     const payload = id ? { id } : { action: kind, entryId: entryId || "" };
     if (id && btn.dataset.mv === "true") payload.mv = true;
@@ -1378,10 +1535,17 @@ async function send(btn) {
   } finally {
     if (myEpoch === epoch) {
       pending.delete(key);
+      if (kind === "mv" && state?.current?.entryId === entryId) {
+        $("toggleMV").disabled = $("mvReturn").disabled =
+          !canQueue() || !state.current.mvAvailable;
+      }
       updateAdds();
     }
   }
 }
+$("mvReturn").onclick = () => {
+  if (state?.mv && state.current?.mvAvailable) void send($("toggleMV"));
+};
 $("room").onclick = (e) => {
   const el = e.target.closest("button");
   if (!el) return;

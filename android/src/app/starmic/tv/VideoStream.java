@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.ProtocolException;
+import java.net.SocketTimeoutException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -31,7 +33,7 @@ final class VideoStream {
     }
 
     private static void require(boolean ok) throws IOException {
-        if (!ok) throw new IOException("Invalid MV response");
+        if (!ok) throw new ProtocolException("Invalid MV response");
     }
 
     private void open(long start) throws IOException {
@@ -48,6 +50,7 @@ final class VideoStream {
             denied=true;
             throw new IOException("MV permission denied");
         }
+        if (status!=200 && status!=206) throw new IOException("Provider HTTP failure");
         String encoding=http.getContentEncoding();
         require(encoding==null || "identity".equalsIgnoreCase(encoding));
         String type=http.getContentType();
@@ -86,7 +89,8 @@ final class VideoStream {
         long began=System.nanoTime();
         int requests=0;
         while (start<until) {
-            require(!closed && System.nanoTime()-began<TimeUnit.SECONDS.toNanos(12));
+            require(!closed);
+            if (System.nanoTime()-began>=TimeUnit.SECONDS.toNanos(12)) throw new SocketTimeoutException();
             if (input==null || cursor!=start) {
                 require(++requests<=8);
                 open(start);

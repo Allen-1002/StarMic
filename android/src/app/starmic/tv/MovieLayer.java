@@ -158,13 +158,18 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         }
         @Override public void run() {
             if (cancelled) return;
-            MediaExtractor extractor = new MediaExtractor();
+            MediaExtractor extractor = null;
+            String phase="decoder";
             MediaCodec codec=null;
             Surface surface=null;
             try {
                 input=client.openVideo(state.mv,state.mvOnline);
                 if (cancelled) return;
+                input.prepare();
+                if (cancelled) return;
+                extractor=new MediaExtractor();
                 extractor.setDataSource(input);
+                phase="codec";
                 MediaFormat format=null;
                 for (int i=0;i<extractor.getTrackCount();i++) {
                     MediaFormat candidate=extractor.getTrackFormat(i);
@@ -197,9 +202,10 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 codec=MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
                 codec.configure(format,surface,null,0);
                 codec.start();
+                phase="decoder";
                 render(extractor,codec,duration);
             } catch (IOException | RuntimeException ignored) {
-                String category = input==null ? "failed" : input.failureCategory();
+                String category = input==null ? "failed" : input.failureCategory(phase);
                 // Never log a provider URI. Keep a failed selection inert until
                 // the owner retries, turns it off, or a new track is selected.
                 post(() -> {
@@ -212,7 +218,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                         }
                         report(category);
                         setShown(false);
-                        stage.movieFailure(denied);
+                        stage.movieFailure(category);
                     }
                 });
             } catch (InterruptedException finished) {
@@ -221,7 +227,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 clearFrame();
                 if (codec!=null) try {codec.release();} catch (RuntimeException ignored) {}
                 if (surface!=null) surface.release();
-                extractor.release();
+                if (extractor!=null) extractor.release();
                 if (input!=null) input.close();
                 input=null;
             }
@@ -291,6 +297,8 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 if (render) hasFrame=true;
                 codec.releaseOutputBuffer(out,render);
                 eos=(info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                if (eos && seen==revision && !hasFrame && (duration<=0 || target()<duration-150))
+                    throw new IOException("No picture decoded");
                 lastOutput=SystemClock.elapsedRealtime();
             }
         }

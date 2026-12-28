@@ -110,12 +110,34 @@ type videoResponse struct {
 }
 
 var providerVideoID = regexp.MustCompile(`^[a-zA-Z0-9_-]{6,40}$`)
-var providerHostname = regexp.MustCompile(`^(?:[a-z0-9-]+\.)+qq\.com$`)
+var providerHostname = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+qq\.com$`)
+
+// The SDK's list may contain CDN origins. A directory cannot be opened by
+// Android MediaExtractor. Do not change the opaque URL or supply a filename.
+func completeVideoURL(raw string) bool {
+	if len(raw) > 4096 || strings.ContainsAny(raw, "#<>^{}[]\x60|\\\"") {
+		return false
+	}
+	for _, c := range raw {
+		if c <= 32 || c >= 127 {
+			return false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || len(u.Host) > 253 || !providerHostname.MatchString(strings.ToLower(u.Host)) || !strings.HasPrefix(u.Path, "/") {
+		return false
+	}
+	for _, part := range strings.Split(u.Path[1:], "/") {
+		if strings.TrimSpace(part) == "" || part == "." || part == ".." || strings.Contains(part, "\\") || strings.IndexFunc(part, func(r rune) bool { return r < 32 }) >= 0 {
+			return false
+		}
+	}
+	_, err = url.QueryUnescape(u.RawQuery)
+	return err == nil
+}
 
 func (g videoGrant) valid(ref videoRef) bool {
-	u, err := url.Parse(g.URL)
-	return err == nil && u.Scheme == "https" && u.User == nil && u.Fragment == "" && u.Path != "" &&
-		len(g.URL) <= 4096 && providerHostname.MatchString(strings.ToLower(u.Host)) &&
+	return completeVideoURL(g.URL) &&
 		g.Size > 0 && g.Size <= 2<<30 && (g.Format == 264 || g.Format == 265) &&
 		g.Duration > 0 && g.Duration <= 7200000 && mvHeight(g.Quality) > 0 &&
 		g.VID == ref.vid && providerVideoID.MatchString(g.VID)
@@ -452,7 +474,16 @@ func (h *hub) serveVideoSession(w http.ResponseWriter, r *http.Request, key, id 
 	resp, e := contactVideo(ctx, videoRequest{Op: "session", MIDs: []string{ref.mid}, VID: ref.vid, Quality: quality})
 	grant := resp.Items[ref.mid]
 	if e != nil || !grant.valid(ref) {
-		fail(w, 409, "MV 暂不可用")
+		if e != nil {
+			h.admin.record("视频助手暂时无法连接")
+			fail(w, http.StatusServiceUnavailable, "视频助手暂时无法连接")
+		} else if grant.URL != "" && !completeVideoURL(grant.URL) {
+			h.admin.record("视频地址不完整，请更新视频助手")
+			fail(w, http.StatusBadGateway, "视频地址不完整，请更新视频助手")
+		} else {
+			h.admin.record("当前录音没有可用的视频规格")
+			fail(w, http.StatusConflict, "当前录音暂无可用画面")
+		}
 		return
 	}
 	// Re-read the underlying player after the provider round trip; stale
@@ -473,7 +504,14 @@ func (h *hub) serveVideoSession(w http.ResponseWriter, r *http.Request, key, id 
 		return
 	}
 	h.mu.Lock()
-	allowed = valid()
+	allowed = valid() && ctx.Err() == nil
+	// An earlier successful frame or error must not describe a retry.
+	if allowed && (room.State.MVReady || room.State.MVStatus != "") {
+		state := room.State
+		state.MVReady = false
+		state.MVStatus = ""
+		p.publish(state, room.Clock)
+	}
 	h.mu.Unlock()
 	if !allowed || ctx.Err() != nil {
 		fail(w, 409, "画面已切换")
@@ -492,12 +530,19 @@ func (h *hub) movieReportLocked(r *room, id string, a Action) bool {
 		return false
 	}
 	msg, ok := map[string]string{
-		"ready":   "",
-		"denied":  "平台未允许播放此 MV",
-		"network": "画面连接中断，可在电视重试",
-		"decoder": "电视无法解码该画面",
-		"session": "画面授权暂不可用",
-		"failed":  "画面暂不可用，可在电视重试",
+		"ready":          "",
+		"denied":         "平台未允许播放此 MV",
+		"network":        "画面连接中断，可在电视重试",
+		"decoder":        "电视无法解码该画面",
+		"session":        "MV 播放信息暂不可用",
+		"sessionInvalid": "MV 播放信息不完整",
+		"sessionHttp":    "歌房未能获取 MV 播放信息",
+		"sessionStale":   "MV 会话已失效，请重新点播",
+		"tls":            "MV 安全连接失败，请检查电视时间",
+		"range":          "MV 数据格式不兼容",
+		"codec":          "电视不支持此 MV 编码",
+		"timeout":        "MV 连接超时，可在电视重试",
+		"failed":         "画面暂不可用，可在电视重试",
 	}[a.Action]
 	if !ok {
 		return false
@@ -507,7 +552,9 @@ func (h *hub) movieReportLocked(r *room, id string, a Action) bool {
 	} else {
 		h.admin.record(msg)
 	}
-	if s.MVStatus != msg {
+	ready := a.Action == "ready"
+	if s.MVStatus != msg || s.MVReady != ready {
+		s.MVReady = ready
 		s.MVStatus = msg
 		r.player.publish(s, r.Clock)
 	}

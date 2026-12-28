@@ -567,6 +567,7 @@ func (p *maPlayer) operation(ctx context.Context, a Action, receipt string) (Sta
 			next.State.LyricOffset = *a.LyricOffset
 		} else if a.Action == "mv" {
 			next.State.MVStatus = ""
+			next.State.MVReady = false
 			if s.Current == nil || s.Current.EntryID != a.EntryID || !s.Current.MVAvailable || p.room.videoID == "" || !p.h.preferences().MVEnabled {
 				return State{}, errStale
 			}

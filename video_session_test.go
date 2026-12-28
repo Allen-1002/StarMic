@@ -482,3 +482,91 @@ func TestMVLookupRecoveryAndRevocation(t *testing.T) {
 		t.Fatal("unavailable result reused a positive ticket")
 	}
 }
+
+func TestMVAddressShape(t *testing.T) {
+	root := "https://media.fixture.qq.com/"
+	for _, suffix := range []string{"", "?unused=1", "/", "../a.mp4", "folder/", "video/./item.mp4", "%2e", "%2e%2e/path.mp4", "%2f", "%00", "%5c", "clip\\x.mp4", "a#fragment", "a|b", "a?b=%zz", "a?q=hello world"} {
+		if completeVideoURL(root + suffix) {
+			t.Errorf("invalid address shape accepted (%q)", suffix)
+		}
+	}
+	for _, raw := range []string{"https://-media.qq.com/x", "https://media-.qq.com/x", "https://bad.qq.com.example.org/a.mp4", "https://media.qq.com:8888/a.mp4", "http://media.qq.com/movie.mp4"} {
+		if completeVideoURL(raw) {
+			t.Errorf("bad hostname allowed: %q", raw)
+		}
+	}
+	if !completeVideoURL(root + "v/sample.mp4?user=unit%2Bcase&hint=123%2F456") {
+		t.Fatal("legitimate URL rejected")
+	}
+}
+
+func TestMVRejectBareOrigin(t *testing.T) {
+	fakeVideoSocket(t, func(q videoRequest) videoResponse {
+		row := videoResult(q)
+		if q.Op == "session" {
+			entry := row.Items[testMid]
+			entry.URL = "https://media.fixture.qq.com/"
+			row.Items[testMid] = entry
+		}
+		return row
+	})
+	p, _ := videoPlayer(t)
+	s := selectVideo(t, p)
+	read, tv, _ := videoRequestFor(t, p, s)
+	p.h.admin = &adminState{}
+	resp := read(tv, "0.8.0", s.MV)
+	if resp.Code != 502 || !strings.Contains(resp.Body.String(), "更新视频助手") || strings.Contains(resp.Body.String(), "https:") || p.room.State.MVReady {
+		t.Fatal("bare CDN address returned to the TV")
+	}
+	if len(p.h.admin.logs) != 1 || strings.Contains(p.h.admin.logs[0].Message, "qq.com") {
+		t.Fatal("invalid log")
+	}
+}
+func TestMVReportTransitions(t *testing.T) {
+	fakeVideoSocket(t, videoResult)
+	p, item := videoPlayer(t)
+	s := selectVideo(t, p)
+	r := p.room
+	if s.MVReady {
+		t.Fatal("selection alone is not a visible frame")
+	}
+	read, tv, _ := videoRequestFor(t, p, s)
+	h := p.h
+	emit := func(action string) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.movieReportLocked(r, s.MV, Action{Action: action, EntryID: item.Entry})
+	}
+	clock := r.Clock
+	if read(tv, "0.8.0", s.MV).Code != 200 || r.State.MVReady {
+		t.Fatal("grant alone is not a visible frame")
+	}
+	if !emit("ready") || !r.State.MVReady || r.State.MVStatus != "" {
+		t.Fatal("frame report lost")
+	}
+	if err := p.refresh(t.Context(), true); err != nil || !r.State.MVReady {
+		t.Fatal("poll lost frame state")
+	}
+	if read(tv, "0.8.1", s.MV).Code != 200 || r.State.MVReady {
+		t.Fatal("renewed attempt inherited frame")
+	}
+	clock = r.Clock
+	for _, stage := range []string{"sessionInvalid", "sessionHttp", "sessionStale", "tls", "range", "codec", "timeout", "session", "network", "decoder", "denied", "failed"} {
+		if !emit(stage) || r.State.MVStatus == "" || r.State.MVReady || r.Clock != clock {
+			t.Fatal("missing or disruptive feedback", stage)
+		}
+	}
+	if emit("https://fixture.invalid") {
+		t.Fatal("accepts arbitrary device message")
+	}
+	if read(tv, "0.8.1", s.MV).Code != 200 || r.State.MVStatus != "" || r.State.MVReady {
+		t.Fatal("stale error on retry")
+	}
+	if !emit("ready") || !r.State.MVReady {
+		t.Fatal("missing recovery")
+	}
+	next, err := p.operation(t.Context(), Action{Action: "mv", EntryID: item.Entry}, "close-video")
+	if err != nil || next.MVReady || next.MVOnline || next.MVStatus != "" || emit("ready") {
+		t.Fatal("closed selection accepted picture feedback")
+	}
+}

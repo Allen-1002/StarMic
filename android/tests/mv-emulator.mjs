@@ -62,7 +62,7 @@ const server=createServer(async(req,res)=>{
     const reply=v=>res.end(JSON.stringify(v));
     const {pathname:path,searchParams}=new URL(req.url,'http://localhost');
     assert.ok(!req.url.includes(token));
-    assert.equal(req.headers['x-starmic-version'],'0.8.0');
+    assert.equal(req.headers['x-starmic-version'],'0.8.1');
     versions.add(path.startsWith('/api/tv/mv/')?'mv':path);
     if(path==='/api/tv')return reply({...pairing,token,state:state()});
     if(path==='/api/tv/update'){assert.ok(!req.headers.authorization);res.writeHead(404);return res.end();}
@@ -95,7 +95,7 @@ const server=createServer(async(req,res)=>{
         const data=JSON.parse(raw);
         assert.deepEqual(Object.keys(data).sort(),['action','entryId']);
         assert.equal(data.entryId,'one');
-        assert.ok(['ready','network','session','decoder','failed','denied'].includes(data.action));
+        assert.ok(['ready','network','session','decoder','failed','denied','sessionInvalid','sessionHttp','sessionStale','range','timeout','tls','codec'].includes(data.action));
         reports.push([match[1],data.action]);
         // Older/redirecting servers must not invalidate the active room or
         // forward an authorization header outside the selected NAS.
@@ -117,10 +117,17 @@ const server=createServer(async(req,res)=>{
             sessionDelay=true;
             await wait(2500);sessionDelay=false;
         }
+        if(behavior==='room-stale'||behavior==='room-forbidden'||behavior==='room-missing'){
+            res.writeHead(behavior==='room-stale'?409:behavior==='room-forbidden'?403:404);return res.end();
+        }
+        if(behavior==='invalid-json'){res.writeHead(200);return res.end('{')}
         if(behavior==='nas-redirect'){
             res.writeHead(307,{Location:'http://127.0.0.1:19322/other'});return res.end();
         }
-        return reply({url:'https://synthetic.fixture.qq.com/clip.mp4?test=fixture-only',
+        const address=behavior==='bare'?'https://test.fixture.qq.com/':
+          behavior==='query-only'?'https://test.fixture.qq.com/?only=query':
+          'https://synthetic.fixture.qq.com/clip.mp4?test=fixture-'+(['tls','timeout'].includes(behavior)?behavior:'only');
+        return reply({url:address,
             id:behavior==='wrong-id'?'bad':requested,size:behavior==='bad-size'?0:clip.length,
             durationMs:22000,format:behavior==='wrong-codec'?(hevc?264:265):(hevc?265:264),quality:'432p'});
     }
@@ -226,7 +233,7 @@ try{
     await until(()=>failures>0&&media().time===null,'invalid video');
     if(mock){
         await wait(950);snap('blocked');
-        assert.deepEqual(reports,[[id,'ready'],[id,'ready'],[redirect,'network'],[broken,'network']]);
+        assert.deepEqual(reports,[[id,'ready'],[id,'ready'],[redirect,'network'],[broken,'range']]);
         const stopped=sessions;
         patch({volume:75});await wait(400);
         assert.equal(sessions,stopped,'do not retry failed sessions on unrelated updates');
@@ -273,10 +280,28 @@ try{
         const previous=publicReads;
         await wait(2700);
         assert.equal(publicReads,previous,'canceled session must not start video');
-        assert.deepEqual(reports,[[id,'ready'],[id,'ready'],[redirect,'network'],[broken,'network'],
-            [broken,'ready'],['4'.repeat(24),'session'],['5'.repeat(24),'session'],['6'.repeat(24),'session'],
-            ['7'.repeat(24),'network'],['9'.repeat(24),'decoder'],
+        assert.deepEqual(reports,[[id,'ready'],[id,'ready'],[redirect,'network'],[broken,'range'],
+            [broken,'ready'],['4'.repeat(24),'sessionInvalid'],['5'.repeat(24),'sessionInvalid'],['6'.repeat(24),'sessionHttp'],
+            ['7'.repeat(24),'range'],['9'.repeat(24),'codec'],
             ['a'.repeat(24),'denied'],['b'.repeat(24),'denied']]);
+        const diagnosticCases=[
+            ['bare','sessionInvalid'],['query-only','sessionInvalid'],['invalid-json','sessionInvalid'],
+            ['room-stale','sessionStale'],['room-forbidden','sessionStale'],['room-missing','sessionHttp'],
+            ['tls','tls'],['timeout','timeout']
+        ];
+        for(const [i,[reason,expected]] of diagnosticCases.entries()){
+            const reportCount=reports.length, starts=sessions, reads=publicReads;
+            behavior=reason;
+            const selected='c'+String(i).repeat(23);
+            patch({mv:selected});
+            await until(()=>reports.length>reportCount,'category '+reason);
+            assert.deepEqual(reports.at(-1),[selected,expected]);
+            if(i===0){await wait(250);snap('invalid-session');}
+            assert.equal(sessions,starts+1);
+            assert.equal(publicReads,reads);
+            assert.equal(audio,1);
+        }
+        console.log('Root-only, malformed, stale, forbidden, unavailable, TLS and timeout classifications passed without media requests.');
         console.log('Exactly one first-frame or terminal-error report per uncancelled attempt. Older-server failures isolated.');
         console.log('Unselected idle, session binding, no credentials forwarded, manual retry, small 206 windows and cancellation passed.');
     }

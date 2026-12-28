@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 SOCKET = Path("/video/session.sock")
 MID = re.compile(r"[A-Za-z0-9]{8,32}")
@@ -21,18 +21,44 @@ QUALITY = {"auto": 1080, "720p": 720, "1080p": 1080}
 MAX_SIZE = 2 * 1024**3
 
 
-def trusted(url):
+def trusted(url, filename=""):
+    """Accept only complete HTTPS media references usable by the TV."""
     if not isinstance(url, str) or not url or len(url) > 4096 or not url.isascii():
         return False
-    if any(ord(c) <= 32 or ord(c) >= 127 or c in "\\#" for c in url):
+    if re.search(r'[\x00-\x20\x7f\[\]{}^\\|<>"#\x60]|%(?![a-fA-F0-9]{2})', url):
         return False
     try:
         u = urlsplit(url)
-        return (u.scheme == "https" and u.port is None and u.username is None
-                and bool(u.path) and not u.fragment
-                and re.fullmatch(r"(?:[a-z0-9-]+\.)+qq\.com", u.netloc.lower()) is not None)
-    except ValueError:
+        if (u.scheme != "https" or u.port is not None or u.username is not None
+                or len(u.netloc) > 253 or not u.path.startswith("/")
+                or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+qq\.com",
+                                    u.netloc.lower())):
+            return False
+        parts = unquote(u.path, errors="strict").split("/")[1:]
+        if any(not part.strip() or part in (".", "..") or "\\" in part
+               or any(ord(ch) < 32 for ch in part) for part in parts):
+            return False
+        return not filename or parts[-1] == filename
+    except (ValueError, UnicodeError):
         return False
+
+
+def playback_address(item):
+    # With QQMusicApi 0.9.1, url can contain CDN origins only (path "/").
+    # Select a complete provider-supplied address from this successful
+    # rendition. Never construct a link, change its query or join fields
+    # across different renditions. No transport fallback after a refusal.
+    filename = getattr(item, "cn", "")
+    if not isinstance(filename, str):
+        return None
+    for field in ("url", "comm_url", "freeflow_url"):
+        candidates = getattr(item, field, None)
+        if not isinstance(candidates, (list, tuple)):
+            continue
+        for address in candidates:
+            if trusted(address, filename):
+                return address
+    return None
 
 
 def rendition(grant, quality):
@@ -45,7 +71,7 @@ def rendition(grant, quality):
         if (not height or height > QUALITY[quality] or item.code != 0 or
                 item.expire <= 0 or item.format not in (264, 265) or not 0 < item.file_size <= MAX_SIZE):
             continue
-        address = next((v for v in item.url if trusted(v)), None)
+        address = playback_address(item)
         if address:
             playable.append((height, item.format == 264, item, address))
     if not playable:
