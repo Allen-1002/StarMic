@@ -105,6 +105,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
     }
     @Override public void onSurfaceTextureUpdated(SurfaceTexture t) {
         if (job!=null && job.hasFrame && !job.cancelled && job.texture==t) {
+            job.latchedAt=SystemClock.elapsedRealtime();
             setShown(true);
             // A decoder output buffer alone does not prove a visible frame.
             job.report("ready");
@@ -119,12 +120,41 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         volatile boolean cancelled, hasFrame;
         volatile VideoInput input;
         float aspect;
-        boolean reported;
+        boolean readyReported, failedReported;
+        volatile long latchedAt;
+        volatile long lastPicturePts=-1;
+        private long watchSince;
+        private long durationMs;
+        private final Runnable watchdog = new Runnable() {
+            @Override public void run() {
+                if (job!=Job.this || cancelled || failedReported) return;
+                long now=SystemClock.elapsedRealtime(), pos=target();
+                // Paused pictures, the lead-in and a shorter video are allowed
+                // to hold still. A decoded buffer is not proof of display.
+                if (pos<0 || (durationMs>0 && pos>=durationMs) ||
+                        (state.paused && hasFrame && latchedAt>0)) {
+                    watchSince=now;
+                } else if (now-Math.max(watchSince,latchedAt)>=8000) {
+                    report("timeout");
+                    cancel();
+                    setShown(false);
+                    stage.movieFailure("timeout");
+                    return;
+                }
+                postDelayed(this,500);
+            }
+        };
 
         // Both callers run on the UI thread. Ignore superseded attempts.
         void report(String result) {
-            if (reported || !state.mvOnline || cancelled || job!=this) return;
-            reported=true;
+            if (!state.mvOnline || cancelled || job!=this || failedReported) return;
+            if ("ready".equals(result)) {
+                if (readyReported) return;
+                readyReported=true;
+            } else {
+                // A later read or decode error supersedes a successful first frame.
+                failedReported=true;
+            }
             client.reportPicture(state.mv,state.entry,result);
         }
 
@@ -138,13 +168,20 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                     && state.instance.equals(next.instance);
         }
         void update(RoomState next) {
+            long pos=next.position();
             boolean seek = next.mvOffsetMs!=state.mvOffsetMs ||
-                    Math.abs(next.position()-state.position())>150;
+                    Math.abs(pos-state.position())>450 ||
+                    (next.paused && !state.paused && (!hasFrame ||
+                     Math.abs(VideoPolicy.target(pos,next.mvOffsetMs)-lastPicturePts)>150));
             state=next;
-            if (seek) revision++;
+            if (seek) {
+                watchSince=SystemClock.elapsedRealtime();
+                revision++;
+            }
         }
         void cancel() {
             cancelled=true;
+            removeCallbacks(watchdog);
             VideoInput current=input;
             if (current!=null) current.close();
         }
@@ -154,6 +191,8 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
         }
         void clearFrame() {
             hasFrame=false;
+            latchedAt=0;
+            lastPicturePts=-1;
             post(() -> { if (job==this && !hasFrame) setShown(false); });
         }
         @Override public void run() {
@@ -203,6 +242,14 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                 codec.configure(format,surface,null,0);
                 codec.start();
                 phase="decoder";
+                final long limit=duration;
+                post(() -> {
+                    if (job==this && !cancelled) {
+                        durationMs=limit;
+                        watchSince=SystemClock.elapsedRealtime();
+                        postDelayed(watchdog,500);
+                    }
+                });
                 render(extractor,codec,duration);
             } catch (IOException | RuntimeException ignored) {
                 String category = input==null ? "failed" : input.failureCategory(phase);
@@ -216,6 +263,7 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                             deniedEntry=state.entry;
                             deniedInstance=state.instance;
                         }
+                        removeCallbacks(watchdog);
                         report(category);
                         setShown(false);
                         stage.movieFailure(category);
@@ -235,8 +283,9 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
 
         private void render(MediaExtractor source, MediaCodec codec, long duration)
                 throws InterruptedException, IOException {
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            long seen = -1, lastOutput = SystemClock.elapsedRealtime();
+            MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+            VideoPacer pacer=new VideoPacer();
+            long seen=-1, lastOutput=SystemClock.elapsedRealtime();
             boolean exhausted=false, eos=false;
             while (!cancelled) {
                 if (input.failed()) throw new IOException("Video source failed");
@@ -247,11 +296,16 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                     continue;
                 }
                 if (seen!=revision) {
-                    // Flushing immediately after start can discard codec-specific
-                    // parameter sets before the first sync sample reaches the decoder.
+                    // A flush immediately after start could discard codec config.
                     if (seen>=0) codec.flush();
                     seen=revision;
                     if (hasFrame) clearFrame();
+                    pos=target();
+                    if (pos<0 || (duration>0 && pos>=duration)) {
+                        seen=-1;
+                        continue;
+                    }
+                    pacer.seek(pos);
                     source.seekTo(Math.min(pos,Long.MAX_VALUE/1000)*1000,
                             MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
                     exhausted=eos=false;
@@ -263,43 +317,70 @@ final class MovieLayer extends TextureView implements TextureView.SurfaceTexture
                     lastOutput=SystemClock.elapsedRealtime();
                     continue;
                 }
-                if (!exhausted) {
-                    int i=codec.dequeueInputBuffer(2000);
-                    if (i>=0) {
-                        ByteBuffer dst=codec.getInputBuffer(i);
-                        if (dst==null) throw new IOException("Missing input");
-                        int size=source.readSampleData(dst,0);
-                        // Extractors can report a failed range read as ordinary EOS.
-                        if (input.failed()) throw new IOException("Video source failed");
-                        if (size<0) {
-                            codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            exhausted=true;
-                        } else {
-                            codec.queueInputBuffer(i,0,size,source.getSampleTime(),0);
-                            source.advance();
-                        }
+
+                // Batch only immediately available inputs. A slow decoder
+                // must be allowed to drain without waiting for another input.
+                int fed=0;
+                while (!exhausted && !cancelled && seen==revision && fed<3) {
+                    int i=codec.dequeueInputBuffer(0);
+                    if (i<0) break;
+                    ByteBuffer dst=codec.getInputBuffer(i);
+                    if (dst==null) throw new IOException("Missing input");
+                    int size=source.readSampleData(dst,0);
+                    if (input.failed()) throw new IOException("Video source failed");
+                    if (size<0) {
+                        codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        exhausted=true;
+                    } else {
+                        codec.queueInputBuffer(i,0,size,source.getSampleTime(),0);
+                        source.advance();
                     }
+                    fed++;
                 }
-                int out=codec.dequeueOutputBuffer(info,4000);
+                if (cancelled || seen!=revision) continue;
+                int out=codec.dequeueOutputBuffer(info,fed>0?0:4000);
                 if (out<0) {
-                    if (SystemClock.elapsedRealtime()-lastOutput>6000) throw new IOException("Movie stalled");
+                    if (SystemClock.elapsedRealtime()-lastOutput>6000)
+                        throw new IOException("Movie stalled");
                     continue;
                 }
+                eos=(info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                boolean picture=info.size>0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0;
                 long pts=info.presentationTimeUs/1000;
-                // Use the same room clock as lyrics. Never change playback speed,
-                // audio, or room position in response to a video timestamp.
-                while (!cancelled && seen==revision && pts>target()+7) {
-                    if (state.paused && !hasFrame) break;
-                    Thread.sleep(8);
+                // Do not overwrite the room or audio clock to correct a picture.
+                if (picture) {
+                    while (!cancelled && seen==revision && pts>target()+7) {
+                        if (state.paused && !hasFrame) break;
+                        Thread.sleep(6);
+                    }
+                }
+                long now=SystemClock.elapsedRealtime(), live=target();
+                boolean active=!cancelled && seen==revision && live>=0 &&
+                        (duration<=0 || live<duration);
+                boolean present=active && picture && pacer.shouldPresent(pts,live,now);
+                if (present) {
+                    lastPicturePts=pts;
+                    hasFrame=true;
+                    pacer.sent(now);
+                }
+                codec.releaseOutputBuffer(out,present);
+                if (picture) lastOutput=now;
+                if (eos && active && !hasFrame && (duration<=0 || live<duration-150))
+                    throw new IOException("No picture decoded");
+                if (active && !eos && picture && latchedAt>0 &&
+                        (duration<=0 || live<duration-3500) &&
+                        pacer.needsRecovery(pts,live,now,state.paused)) {
+                    // Slow hardware may decode at exactly realtime. Move to
+                    // the next sync sample once the lag is sustained, keeping
+                    // the current texture until the new sample is due.
+                    codec.flush();
+                    source.seekTo(Math.max(0,live-300)*1000,MediaExtractor.SEEK_TO_NEXT_SYNC);
+                    if (source.getSampleTime()<0 || source.getSampleTime()/1000>live+3000) {
+                        source.seekTo(live*1000,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                    }
+                    exhausted=false;
                     lastOutput=SystemClock.elapsedRealtime();
                 }
-                boolean render=!cancelled && seen==revision && info.size>0 && pts>=target()-55;
-                if (render) hasFrame=true;
-                codec.releaseOutputBuffer(out,render);
-                eos=(info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
-                if (eos && seen==revision && !hasFrame && (duration<=0 || target()<duration-150))
-                    throw new IOException("No picture decoded");
-                lastOutput=SystemClock.elapsedRealtime();
             }
         }
     }

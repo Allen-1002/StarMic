@@ -13,6 +13,7 @@ const apk=mock?'build/StarMic-TV-fixture.apk':'build/StarMic-TV-emulator.apk';
 if(mock)assert.equal(execFileSync('unzip',['-p',apk,'res/raw/fixture_transport.txt']).toString(),'synthetic-loopback');
 assert.match(serial,/^emulator-\d+$/);
 const pkg='app.starmic.tv';
+const expectedVersion=readFileSync('AndroidManifest.xml','utf8').match(/android:versionName="([^"]+)"/)[1];
 const adb=(...args)=>execFileSync('adb',['-s',serial,...args],{maxBuffer:12*1024*1024});
 assert.equal(adb('shell','getprop','ro.boot.qemu.avd_name').toString().trim(),'StarMicMV');
 const keys=(...codes)=>adb('shell','input','keyevent',...codes.map(String));
@@ -62,7 +63,7 @@ const server=createServer(async(req,res)=>{
     const reply=v=>res.end(JSON.stringify(v));
     const {pathname:path,searchParams}=new URL(req.url,'http://localhost');
     assert.ok(!req.url.includes(token));
-    assert.equal(req.headers['x-starmic-version'],'0.8.1');
+    assert.equal(req.headers['x-starmic-version'],expectedVersion);
     versions.add(path.startsWith('/api/tv/mv/')?'mv':path);
     if(path==='/api/tv')return reply({...pairing,token,state:state()});
     if(path==='/api/tv/update'){assert.ok(!req.headers.authorization);res.writeHead(404);return res.end();}
